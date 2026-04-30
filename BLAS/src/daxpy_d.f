@@ -3,8 +3,8 @@ C  Tapenade 3.16 (develop) -  6 Jan 2026 19:07
 C
 C  Differentiation of daxpy in forward (tangent) mode:
 C   variations   of useful results: dy
-C   with respect to varying inputs: dx dy da
-C   RW status of diff variables: dx:in dy:in-out da:in
+C   with respect to varying inputs: dx dy
+C   RW status of diff variables: dx:in dy:in-out
 C> \brief \b DAXPY
 C
 C  =========== DOCUMENTATION ===========
@@ -92,7 +92,7 @@ C>     modified 12/3/93, array(1) declarations changed to array(*)
 C> \endverbatim
 C>
 C  =====================================================================
-      SUBROUTINE DAXPY_D(n, da, dad, dx, dxd, incx, dy, dyd, incy)
+      SUBROUTINE DAXPY_D(n, da, dx, dxd, incx, dy, dyd, incy)
       IMPLICIT NONE
 C
 C  -- Reference BLAS level1 routine --
@@ -101,7 +101,6 @@ C  -- Univ. of California Berkeley, Univ. of Colorado Denver and NAG Ltd..--
 C
 C     .. Scalar Arguments ..
       DOUBLE PRECISION da
-      DOUBLE PRECISION dad
       INTEGER incx, incy, n
 C     ..
 C     .. Array Arguments ..
@@ -132,7 +131,7 @@ C
           m = MOD(n, 4)
           IF (m .NE. 0) THEN
             DO i=1,m
-              dyd(i) = dyd(i) + dx(i)*dad + da*dxd(i)
+              dyd(i) = dyd(i) + da*dxd(i)
               dy(i) = dy(i) + da*dx(i)
             ENDDO
           END IF
@@ -141,13 +140,13 @@ C
           ELSE
             mp1 = m + 1
             DO i=mp1,n,4
-              dyd(i) = dyd(i) + dx(i)*dad + da*dxd(i)
+              dyd(i) = dyd(i) + da*dxd(i)
               dy(i) = dy(i) + da*dx(i)
-              dyd(i+1) = dyd(i+1) + dx(i+1)*dad + da*dxd(i+1)
+              dyd(i+1) = dyd(i+1) + da*dxd(i+1)
               dy(i+1) = dy(i+1) + da*dx(i+1)
-              dyd(i+2) = dyd(i+2) + dx(i+2)*dad + da*dxd(i+2)
+              dyd(i+2) = dyd(i+2) + da*dxd(i+2)
               dy(i+2) = dy(i+2) + da*dx(i+2)
-              dyd(i+3) = dyd(i+3) + dx(i+3)*dad + da*dxd(i+3)
+              dyd(i+3) = dyd(i+3) + da*dxd(i+3)
               dy(i+3) = dy(i+3) + da*dx(i+3)
             ENDDO
           END IF
@@ -161,7 +160,7 @@ C
           IF (incx .LT. 0) ix = (-n+1)*incx + 1
           IF (incy .LT. 0) iy = (-n+1)*incy + 1
           DO i=1,n
-            dyd(iy) = dyd(iy) + dx(ix)*dad + da*dxd(ix)
+            dyd(iy) = dyd(iy) + da*dxd(ix)
             dy(iy) = dy(iy) + da*dx(ix)
             ix = ix + incx
             iy = iy + incy

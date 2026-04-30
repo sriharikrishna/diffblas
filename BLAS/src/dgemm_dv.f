@@ -3,8 +3,8 @@ C  Tapenade 3.16 (develop) -  6 Jan 2026 19:07
 C
 C  Differentiation of dgemm in forward (tangent) mode (with options multiDirectional):
 C   variations   of useful results: c
-C   with respect to varying inputs: alpha beta a b c
-C   RW status of diff variables: alpha:in beta:in a:in b:in c:in-out
+C   with respect to varying inputs: a b c
+C   RW status of diff variables: a:in b:in c:in-out
 C> \brief \b DGEMM
 C
 C  =========== DOCUMENTATION ===========
@@ -190,9 +190,8 @@ C>     Sven Hammarling, Numerical Algorithms Group Ltd.
 C> \endverbatim
 C>
 C  =====================================================================
-      SUBROUTINE DGEMM_DV(transa, transb, m, n, k, alpha, alphad, a, ad
-     +                    , lda, b, bd, ldb, beta, betad, c, cd, ldc, 
-     +                    nbdirs)
+      SUBROUTINE DGEMM_DV(transa, transb, m, n, k, alpha, a, ad, lda, b
+     +                    , bd, ldb, beta, c, cd, ldc, nbdirs)
       IMPLICIT NONE
 C      INCLUDE 'DIFFSIZES.inc'
 C  Hint: nbdirs should be the maximum number of differentiation directions
@@ -203,7 +202,6 @@ C  -- Univ. of California Berkeley, Univ. of Colorado Denver and NAG Ltd..--
 C
 C     .. Scalar Arguments ..
       DOUBLE PRECISION alpha, beta
-      DOUBLE PRECISION alphad(nbdirs), betad(nbdirs)
       INTEGER k, lda, ldb, ldc, m, n
       CHARACTER transa, transb
 C     ..
@@ -325,7 +323,7 @@ C
           DO j=1,n
             DO i=1,m
               DO nd=1,nbdirs
-                cd(nd, i, j) = c(i, j)*betad(nd) + beta*cd(nd, i, j)
+                cd(nd, i, j) = beta*cd(nd, i, j)
               ENDDO
               c(i, j) = beta*c(i, j)
             ENDDO
@@ -352,14 +350,14 @@ C
               ELSE IF (beta .NE. one) THEN
                 DO i=1,m
                   DO nd=1,nbdirs
-                    cd(nd, i, j) = c(i, j)*betad(nd) + beta*cd(nd, i, j)
+                    cd(nd, i, j) = beta*cd(nd, i, j)
                   ENDDO
                   c(i, j) = beta*c(i, j)
                 ENDDO
               END IF
               DO l=1,k
                 DO nd=1,nbdirs
-                  tempd(nd) = b(l, j)*alphad(nd) + alpha*bd(nd, l, j)
+                  tempd(nd) = alpha*bd(nd, l, j)
                 ENDDO
                 temp = alpha*b(l, j)
                 DO i=1,m
@@ -390,13 +388,12 @@ C
                 ENDDO
                 IF (beta .EQ. zero) THEN
                   DO nd=1,nbdirs
-                    cd(nd, i, j) = temp*alphad(nd) + alpha*tempd(nd)
+                    cd(nd, i, j) = alpha*tempd(nd)
                   ENDDO
                   c(i, j) = alpha*temp
                 ELSE
                   DO nd=1,nbdirs
-                    cd(nd, i, j) = temp*alphad(nd) + alpha*tempd(nd) + c
-     +                (i, j)*betad(nd) + beta*cd(nd, i, j)
+                    cd(nd, i, j) = alpha*tempd(nd) + beta*cd(nd, i, j)
                   ENDDO
                   c(i, j) = alpha*temp + beta*c(i, j)
                 END IF
@@ -418,14 +415,14 @@ C
             ELSE IF (beta .NE. one) THEN
               DO i=1,m
                 DO nd=1,nbdirs
-                  cd(nd, i, j) = c(i, j)*betad(nd) + beta*cd(nd, i, j)
+                  cd(nd, i, j) = beta*cd(nd, i, j)
                 ENDDO
                 c(i, j) = beta*c(i, j)
               ENDDO
             END IF
             DO l=1,k
               DO nd=1,nbdirs
-                tempd(nd) = b(j, l)*alphad(nd) + alpha*bd(nd, j, l)
+                tempd(nd) = alpha*bd(nd, j, l)
               ENDDO
               temp = alpha*b(j, l)
               DO i=1,m
@@ -456,13 +453,12 @@ C
               ENDDO
               IF (beta .EQ. zero) THEN
                 DO nd=1,nbdirs
-                  cd(nd, i, j) = temp*alphad(nd) + alpha*tempd(nd)
+                  cd(nd, i, j) = alpha*tempd(nd)
                 ENDDO
                 c(i, j) = alpha*temp
               ELSE
                 DO nd=1,nbdirs
-                  cd(nd, i, j) = temp*alphad(nd) + alpha*tempd(nd) + c(i
-     +              , j)*betad(nd) + beta*cd(nd, i, j)
+                  cd(nd, i, j) = alpha*tempd(nd) + beta*cd(nd, i, j)
                 ENDDO
                 c(i, j) = alpha*temp + beta*c(i, j)
               END IF

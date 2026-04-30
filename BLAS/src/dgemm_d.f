@@ -3,8 +3,8 @@ C  Tapenade 3.16 (develop) -  6 Jan 2026 19:07
 C
 C  Differentiation of dgemm in forward (tangent) mode:
 C   variations   of useful results: c
-C   with respect to varying inputs: alpha beta a b c
-C   RW status of diff variables: alpha:in beta:in a:in b:in c:in-out
+C   with respect to varying inputs: a b c
+C   RW status of diff variables: a:in b:in c:in-out
 C> \brief \b DGEMM
 C
 C  =========== DOCUMENTATION ===========
@@ -190,8 +190,8 @@ C>     Sven Hammarling, Numerical Algorithms Group Ltd.
 C> \endverbatim
 C>
 C  =====================================================================
-      SUBROUTINE DGEMM_D(transa, transb, m, n, k, alpha, alphad, a, ad, 
-     +                   lda, b, bd, ldb, beta, betad, c, cd, ldc)
+      SUBROUTINE DGEMM_D(transa, transb, m, n, k, alpha, a, ad, lda, b, 
+     +                   bd, ldb, beta, c, cd, ldc)
       IMPLICIT NONE
 C
 C  -- Reference BLAS level3 routine --
@@ -200,7 +200,6 @@ C  -- Univ. of California Berkeley, Univ. of Colorado Denver and NAG Ltd..--
 C
 C     .. Scalar Arguments ..
       DOUBLE PRECISION alpha, beta
-      DOUBLE PRECISION alphad, betad
       INTEGER k, lda, ldb, ldc, m, n
       CHARACTER transa, transb
 C     ..
@@ -316,7 +315,7 @@ C
         ELSE
           DO j=1,n
             DO i=1,m
-              cd(i, j) = c(i, j)*betad + beta*cd(i, j)
+              cd(i, j) = beta*cd(i, j)
               c(i, j) = beta*c(i, j)
             ENDDO
           ENDDO
@@ -339,12 +338,12 @@ C
                 ENDDO
               ELSE IF (beta .NE. one) THEN
                 DO i=1,m
-                  cd(i, j) = c(i, j)*betad + beta*cd(i, j)
+                  cd(i, j) = beta*cd(i, j)
                   c(i, j) = beta*c(i, j)
                 ENDDO
               END IF
               DO l=1,k
-                tempd = b(l, j)*alphad + alpha*bd(l, j)
+                tempd = alpha*bd(l, j)
                 temp = alpha*b(l, j)
                 DO i=1,m
                   cd(i, j) = cd(i, j) + a(i, l)*tempd + temp*ad(i, l)
@@ -365,11 +364,10 @@ C
                   temp = temp + a(l, i)*b(l, j)
                 ENDDO
                 IF (beta .EQ. zero) THEN
-                  cd(i, j) = temp*alphad + alpha*tempd
+                  cd(i, j) = alpha*tempd
                   c(i, j) = alpha*temp
                 ELSE
-                  cd(i, j) = temp*alphad + alpha*tempd + c(i, j)*betad +
-     +              beta*cd(i, j)
+                  cd(i, j) = alpha*tempd + beta*cd(i, j)
                   c(i, j) = alpha*temp + beta*c(i, j)
                 END IF
               ENDDO
@@ -387,12 +385,12 @@ C
               ENDDO
             ELSE IF (beta .NE. one) THEN
               DO i=1,m
-                cd(i, j) = c(i, j)*betad + beta*cd(i, j)
+                cd(i, j) = beta*cd(i, j)
                 c(i, j) = beta*c(i, j)
               ENDDO
             END IF
             DO l=1,k
-              tempd = b(j, l)*alphad + alpha*bd(j, l)
+              tempd = alpha*bd(j, l)
               temp = alpha*b(j, l)
               DO i=1,m
                 cd(i, j) = cd(i, j) + a(i, l)*tempd + temp*ad(i, l)
@@ -413,11 +411,10 @@ C
                 temp = temp + a(l, i)*b(j, l)
               ENDDO
               IF (beta .EQ. zero) THEN
-                cd(i, j) = temp*alphad + alpha*tempd
+                cd(i, j) = alpha*tempd
                 c(i, j) = alpha*temp
               ELSE
-                cd(i, j) = temp*alphad + alpha*tempd + c(i, j)*betad + 
-     +            beta*cd(i, j)
+                cd(i, j) = alpha*tempd + beta*cd(i, j)
                 c(i, j) = alpha*temp + beta*c(i, j)
               END IF
             ENDDO

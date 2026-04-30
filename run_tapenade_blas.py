@@ -2526,6 +2526,20 @@ def _generate_multisize_outlined_test_scalar_forward_band(func_name, src_file, s
     return "\n".join(lines)
 
 
+def _vf_special_const_mode(func_name: str, special_const_scalars: bool) -> str:
+    """When set, GEMM/GEMV/AXPY _dv signatures omit tangent components for treated-as-constant scalars."""
+    if not special_const_scalars:
+        return ""
+    u = func_name.upper()
+    if u in ("DGEMM", "SGEMM", "CGEMM", "ZGEMM"):
+        return "gemm"
+    if u in ("DGEMV", "SGEMV", "CGEMV", "ZGEMV"):
+        return "gemv"
+    if u in ("DAXPY", "SAXPY", "CAXPY", "ZAXPY"):
+        return "axpy"
+    return ""
+
+
 def _generate_multisize_outlined_test(func_name, src_file, inputs, outputs, inout_vars, func_type,
         constraints, param_values, all_params, precision_type, precision_name,
         h_precision, param_types, prog_name, src_stem, forward_src_dir):
@@ -2633,11 +2647,21 @@ def _generate_multisize_outlined_test(func_name, src_file, inputs, outputs, inou
 
     lines.append("")
     lines.append("    ! Derivative variables")
+    # Only create/seed derivative variables that are actually differentiated.
+    # inputs/outputs are what Tapenade uses for the head spec; in special modes we may
+    # treat some scalars (e.g., DAXPY:DA or DGEMM:ALPHA/BETA) as constants, so they must
+    # NOT be forced back into the derivative variable list.
     deriv_vars = list(set(inputs + outputs))
-    array_params = [p for p in all_params if p.upper() in ['CX', 'CY', 'X', 'Y', 'DX', 'DY', 'ZX', 'ZY', 'SX', 'SY', 'A', 'B', 'C', 'CA', 'CB', 'ZA', 'ZB', 'DA', 'SA']]
-    for p in array_params:
+    # Some routines omit array vars from the parsed in/out lists (doc quirks). We only
+    # force-add TRUE array arguments here (never scalars like ALPHA/BETA/DA).
+    force_array_params = [p for p in all_params if p.upper() in [
+        'A', 'B', 'C', 'AP', 'BP', 'CP',
+        'X', 'Y', 'DX', 'DY', 'CX', 'CY', 'ZX', 'ZY', 'SX', 'SY'
+    ]]
+    for p in force_array_params:
         if p.upper() not in [v.upper() for v in deriv_vars]:
             deriv_vars.append(p)
+    deriv_names_upper = {v.upper() for v in deriv_vars}
     for var in deriv_vars:
         if var.upper() in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
             continue
@@ -2659,7 +2683,16 @@ def _generate_multisize_outlined_test(func_name, src_file, inputs, outputs, inou
     lines.append("    ! Array restoration and derivative storage")
     all_vars = list(set(inputs + outputs))
     for p in all_params:
-        if p.upper() in ['CX', 'CY', 'X', 'Y', 'DX', 'DY', 'ZX', 'ZY', 'SX', 'SY', 'A', 'B', 'C', 'ALPHA', 'BETA', 'CA', 'CB', 'ZA', 'ZB', 'DA', 'SA'] and p.upper() not in [v.upper() for v in all_vars]:
+        # Track orig values for arrays and any scalar that is actually differentiated (present in inputs/outputs).
+        if p.upper() in ['A', 'B', 'C', 'AP', 'BP', 'CP', 'X', 'Y', 'DX', 'DY', 'CX', 'CY', 'ZX', 'ZY', 'SX', 'SY'] and p.upper() not in [v.upper() for v in all_vars]:
+            all_vars.append(p)
+        if p.upper() in [v.upper() for v in (inputs + outputs)] and p.upper() in ['ALPHA', 'BETA', 'DA', 'SA', 'CA', 'CB', 'ZA', 'ZB'] and p.upper() not in [v.upper() for v in all_vars]:
+            all_vars.append(p)
+    _skip_primal = {'TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG', 'M', 'N', 'K', 'LDA', 'LDB', 'LDC', 'KL', 'KU', 'INCX', 'INCY'}
+    for p in all_params:
+        if p.upper() in _skip_primal:
+            continue
+        if p not in all_vars:
             all_vars.append(p)
     for var in all_vars:
         if var.upper() in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
@@ -2740,7 +2773,9 @@ def _generate_multisize_outlined_test(func_name, src_file, inputs, outputs, inou
 
     lines.append("")
     lines.append("    ! Initialize input derivatives")
-    for var in all_vars:
+    # Only initialize derivatives that actually exist in the differentiated signature.
+    # (In special modes we may keep alpha/beta as constants while still storing *_orig.)
+    for var in deriv_vars:
         if var.upper() in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
             continue
         if func_type == 'FUNCTION' and (var.upper() == func_name.upper() or var.upper() == base_func_name.upper()):
@@ -2771,7 +2806,7 @@ def _generate_multisize_outlined_test(func_name, src_file, inputs, outputs, inou
 
     lines.append("")
     lines.append("    ! Store _orig and _d_orig")
-    for var in all_vars:
+    for var in deriv_vars:
         if var.upper() in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
             continue
         if func_type == 'FUNCTION' and (var.upper() == func_name.upper() or var.upper() == base_func_name.upper()):
@@ -2848,7 +2883,7 @@ def _generate_multisize_outlined_test(func_name, src_file, inputs, outputs, inou
     else:
         lines.append(f"    call {func_name.lower()}_d(" + ", ".join(call_args) + ")")
     # Reset input derivative vars from saved seeds (output/inout derivatives like c_d keep AD result)
-    for var in all_vars:
+    for var in deriv_vars:
         if var.upper() in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
             continue
         if func_type == 'FUNCTION' and (var.upper() == func_name.upper() or var.upper() == base_func_name.upper()):
@@ -2899,19 +2934,24 @@ def _generate_multisize_outlined_test(func_name, src_file, inputs, outputs, inou
             check_args.append(f"{p.lower()}_val")
         elif pu in ['KL', 'KU']:
             check_args.append(p.lower())
-    all_vars_unique = list(dict.fromkeys(inputs + outputs))  # preserve order, remove duplicates
-    # Ensure we have array/scalar params for FD check (parser may omit some inputs)
-    array_params = [p for p in all_params if p.upper() in ['CX', 'CY', 'X', 'Y', 'DX', 'DY', 'ZX', 'ZY', 'SX', 'SY', 'A', 'B', 'C', 'ALPHA', 'BETA', 'CA', 'CB', 'ZA', 'ZB', 'DA', 'SA']]
-    for p in array_params:
-        if p.upper() not in [v.upper() for v in all_vars_unique]:
+    # Primal values needed for FD: every numeric parameter (so DA_orig exists even when DA is a non-AD constant)
+    all_vars_unique = list(dict.fromkeys(list(inputs) + list(outputs)))
+    _prim_extra = [p for p in all_params if p.upper() not in _skip_primal]
+    for p in _prim_extra:
+        if p not in all_vars_unique:
             all_vars_unique.append(p)
     for var in all_vars_unique:
-        if var.upper() not in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
-            check_args.append(f"{var.lower()}_orig")
-    for var in all_vars_unique:
-        if var.upper() not in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
-            if not (func_type == 'FUNCTION' and var.upper() == func_name.upper()):
-                check_args.append(f"{var.lower()}_d_orig")
+        vu = var.upper()
+        if vu in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
+            continue
+        check_args.append(f"{var.lower()}_orig")
+    for var in deriv_vars:
+        vu = var.upper()
+        if vu in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
+            continue
+        if func_type == 'FUNCTION' and (vu == func_name.upper() or vu == base_func_name.upper()):
+            continue
+        check_args.append(f"{var.lower()}_d_orig")
     for var in outputs:
         if func_type == 'FUNCTION' and var.upper() == func_name.upper():
             check_args.append(f"{var.lower()}_d_result")
@@ -2981,21 +3021,35 @@ def _generate_multisize_outlined_test(func_name, src_file, inputs, outputs, inou
         elif p.upper() in ['KL', 'KU']:
             sig_parts.append(f"integer, intent(in) :: {p.lower()}")
     for var in all_vars_unique:
-        if var.upper() in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
+        vu = var.upper()
+        if vu in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
             continue
-        if func_type == 'FUNCTION' and (var.upper() == func_name.upper() or var.upper() == base_func_name.upper()):
-            elem_type = get_complex_type(func_name) if var.upper() in complex_vars else precision_type
+        if func_type == 'FUNCTION' and (vu == func_name.upper() or vu == base_func_name.upper()):
+            elem_type = get_complex_type(func_name) if vu in complex_vars else precision_type
             sig_parts.append(f"{elem_type}, intent(in) :: {var.lower()}_orig")
             continue
-        elem_type = get_complex_type(func_name) if var.upper() in complex_vars else precision_type
-        if var.upper() in ['A', 'B', 'C']:
-            sig_parts.append(f"{elem_type}, intent(in) :: {var.lower()}_orig(n,n), {var.lower()}_d_orig(n,n)")
-        elif var.upper() in ['ALPHA', 'BETA', 'CA', 'CB', 'ZA', 'ZB', 'DA', 'SA']:
-            sig_parts.append(f"{elem_type}, intent(in) :: {var.lower()}_orig, {var.lower()}_d_orig")
-        elif var.upper() in ['X', 'Y', 'DX', 'DY', 'CX', 'CY', 'ZX', 'ZY', 'SX', 'SY']:
-            sig_parts.append(f"{elem_type}, intent(in) :: {var.lower()}_orig(n), {var.lower()}_d_orig(n)")
+        elem_type = get_complex_type(func_name) if vu in complex_vars else precision_type
+        has_d = vu in deriv_names_upper
+        if vu in ['A', 'B', 'C']:
+            if has_d:
+                sig_parts.append(f"{elem_type}, intent(in) :: {var.lower()}_orig(n,n), {var.lower()}_d_orig(n,n)")
+            else:
+                sig_parts.append(f"{elem_type}, intent(in) :: {var.lower()}_orig(n,n)")
+        elif vu in ['ALPHA', 'BETA', 'CA', 'CB', 'ZA', 'ZB', 'DA', 'SA']:
+            if has_d:
+                sig_parts.append(f"{elem_type}, intent(in) :: {var.lower()}_orig, {var.lower()}_d_orig")
+            else:
+                sig_parts.append(f"{elem_type}, intent(in) :: {var.lower()}_orig")
+        elif vu in ['X', 'Y', 'DX', 'DY', 'CX', 'CY', 'ZX', 'ZY', 'SX', 'SY']:
+            if has_d:
+                sig_parts.append(f"{elem_type}, intent(in) :: {var.lower()}_orig(n), {var.lower()}_d_orig(n)")
+            else:
+                sig_parts.append(f"{elem_type}, intent(in) :: {var.lower()}_orig(n)")
         else:
-            sig_parts.append(f"{elem_type}, intent(in) :: {var.lower()}_orig, {var.lower()}_d_orig")
+            if has_d:
+                sig_parts.append(f"{elem_type}, intent(in) :: {var.lower()}_orig, {var.lower()}_d_orig")
+            else:
+                sig_parts.append(f"{elem_type}, intent(in) :: {var.lower()}_orig")
     for var in outputs:
         elem_type = get_complex_type(func_name) if var.upper() in complex_vars else precision_type
         if func_type == 'FUNCTION' and (var.upper() == func_name.upper() or var.upper() == base_func_name.upper()):
@@ -3054,18 +3108,22 @@ def _generate_multisize_outlined_test(func_name, src_file, inputs, outputs, inou
     lines.append("")
     lines.append("    ! Forward perturbation: f(x + h)" + ("  (TRSV: x-only to avoid ill-conditioning)" if is_trsv else ""))
     for var in all_vars_unique:
-        if var.upper() in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
+        vu = var.upper()
+        if vu in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
             continue
-        if func_type == 'FUNCTION' and (var.upper() == func_name.upper() or var.upper() == base_func_name.upper()):
+        if func_type == 'FUNCTION' and (vu == func_name.upper() or vu == base_func_name.upper()):
             continue
-        if is_trsv and var.upper() == 'A':
+        if is_trsv and vu == 'A':
             lines.append(f"    {var.lower()} = {var.lower()}_orig  ! TRSV: hold A fixed (x-only FD)")
             continue
-        if var.upper() in ['A', 'B', 'C']:
+        if vu not in deriv_names_upper:
+            lines.append(f"    {var.lower()} = {var.lower()}_orig")
+            continue
+        if vu in ['A', 'B', 'C']:
             lines.append(f"    {var.lower()} = {var.lower()}_orig + h * {var.lower()}_d_orig")
-        elif var.upper() in ['ALPHA', 'BETA', 'CA', 'CB', 'ZA', 'ZB', 'DA', 'SA']:
+        elif vu in ['ALPHA', 'BETA', 'CA', 'CB', 'ZA', 'ZB', 'DA', 'SA']:
             lines.append(f"    {var.lower()} = {var.lower()}_orig + h * {var.lower()}_d_orig")
-        elif var.upper() in ['X', 'Y', 'DX', 'DY', 'CX', 'CY', 'ZX', 'ZY', 'SX', 'SY']:
+        elif vu in ['X', 'Y', 'DX', 'DY', 'CX', 'CY', 'ZX', 'ZY', 'SX', 'SY']:
             lines.append(f"    {var.lower()} = {var.lower()}_orig + h * {var.lower()}_d_orig")
         else:
             lines.append(f"    {var.lower()} = {var.lower()}_orig + h * {var.lower()}_d_orig")
@@ -3094,18 +3152,22 @@ def _generate_multisize_outlined_test(func_name, src_file, inputs, outputs, inou
     lines.append("")
     lines.append("    ! Backward perturbation: f(x - h)" + ("  (TRSV: x-only)" if is_trsv else ""))
     for var in all_vars_unique:
-        if var.upper() in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
+        vu = var.upper()
+        if vu in ['TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG']:
             continue
-        if func_type == 'FUNCTION' and (var.upper() == func_name.upper() or var.upper() == base_func_name.upper()):
+        if func_type == 'FUNCTION' and (vu == func_name.upper() or vu == base_func_name.upper()):
             continue
-        if is_trsv and var.upper() == 'A':
+        if is_trsv and vu == 'A':
             lines.append(f"    {var.lower()} = {var.lower()}_orig  ! TRSV: hold A fixed")
             continue
-        if var.upper() in ['A', 'B', 'C']:
+        if vu not in deriv_names_upper:
+            lines.append(f"    {var.lower()} = {var.lower()}_orig")
+            continue
+        if vu in ['A', 'B', 'C']:
             lines.append(f"    {var.lower()} = {var.lower()}_orig - h * {var.lower()}_d_orig")
-        elif var.upper() in ['ALPHA', 'BETA', 'CA', 'CB', 'ZA', 'ZB', 'DA', 'SA']:
+        elif vu in ['ALPHA', 'BETA', 'CA', 'CB', 'ZA', 'ZB', 'DA', 'SA']:
             lines.append(f"    {var.lower()} = {var.lower()}_orig - h * {var.lower()}_d_orig")
-        elif var.upper() in ['X', 'Y', 'DX', 'DY', 'CX', 'CY', 'ZX', 'ZY', 'SX', 'SY']:
+        elif vu in ['X', 'Y', 'DX', 'DY', 'CX', 'CY', 'ZX', 'ZY', 'SX', 'SY']:
             lines.append(f"    {var.lower()} = {var.lower()}_orig - h * {var.lower()}_d_orig")
         else:
             lines.append(f"    {var.lower()} = {var.lower()}_orig - h * {var.lower()}_d_orig")
@@ -6551,10 +6613,20 @@ def _generate_multisize_outlined_test_reverse(func_name, src_file, src_stem, pre
         b_file_f90 = Path(reverse_src_dir) / f"{base_stem}_b.f90"
     isize_vars = _collect_isize_vars_from_file(b_file) if b_file.exists() else _collect_isize_vars_from_file(b_file_f90)
 
-    # Differentiable params: exclude size/character/integer
+    # Differentiable params for reverse tests must match Tapenade's `_b` signature.
+    # That signature only includes adjoints for the variables that were treated as varying
+    # in the Tapenade invocation (i.e., our `inputs` plus the routine `outputs`/`inout_vars`),
+    # and does *not* necessarily include every non-integer argument (e.g., DGEMM_B often
+    # treats ALPHA/BETA as constants and omits their adjoints).
     skip_params = {'M', 'N', 'K', 'KL', 'KU', 'LDA', 'LDB', 'LDC', 'INCX', 'INCY',
                   'TRANSA', 'TRANSB', 'TRANS', 'UPLO', 'SIDE', 'DIAG'}
-    differentiable_params = [p for p in all_params if p.upper() not in skip_params]
+    differentiable_params = []
+    for p in (inputs + outputs + inout_vars):
+        pu = p.upper()
+        if pu in skip_params:
+            continue
+        if pu not in {q.upper() for q in differentiable_params}:
+            differentiable_params.append(p)
 
     # Only use the special GEMM block for true GEMM-style signatures (TRANSA/TRANSB present).
     # Routines like SYMM/HEMM also have A,B,C but their first args are SIDE/UPLO, so the GEMM block
@@ -6923,13 +6995,14 @@ def _generate_multisize_outlined_test_reverse(func_name, src_file, src_stem, pre
     return "\n".join(lines)
 
 
-def _generate_multisize_outlined_test_vector_forward(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir):
+def _generate_multisize_outlined_test_vector_forward(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir, special_const_scalars=False):
     """
     Generate multi-size vector forward test with outlined run_test_for_size(n, passed, nbdirs).
     nbdirs = n. Arrays declared (nbdirs,n,n) or (nbdirs). Matches structure of scalar forward.
     Supports S/D/C/Z GEMM with precision-dependent h and tolerances; C/Z use complex types.
     """
     prog_name = src_stem
+    scs_ab = _vf_special_const_mode(func_name, special_const_scalars) == "gemm"
     is_complex = func_name.upper().startswith('C') or func_name.upper().startswith('Z')
     elem_type = get_complex_type(func_name) if is_complex else precision_type
     is_single = func_name.upper().startswith('S') or func_name.upper().startswith('C')
@@ -6984,10 +7057,12 @@ def _generate_multisize_outlined_test_vector_forward(func_name, src_file, src_st
     lines.append("    integer :: msize, nsize, ksize, lda_val, ldb_val, ldc_val")
     lines.append(f"    {elem_type} :: alpha, beta")
     lines.append(f"    {elem_type}, dimension(n,n) :: a, b, c")
-    lines.append(f"    {elem_type}, dimension(nbdirs) :: alpha_dv, beta_dv")
+    if not scs_ab:
+        lines.append(f"    {elem_type}, dimension(nbdirs) :: alpha_dv, beta_dv")
     lines.append(f"    {elem_type}, dimension(nbdirs,n,n) :: a_dv, b_dv, c_dv")
     lines.append(f"    {elem_type} :: alpha_orig, beta_orig")
-    lines.append(f"    {elem_type}, dimension(nbdirs) :: alpha_dv_orig, beta_dv_orig")
+    if not scs_ab:
+        lines.append(f"    {elem_type}, dimension(nbdirs) :: alpha_dv_orig, beta_dv_orig")
     lines.append(f"    {elem_type}, dimension(n,n) :: a_orig, b_orig, c_orig")
     lines.append(f"    {elem_type}, dimension(nbdirs,n,n) :: a_dv_orig, b_dv_orig, c_dv_orig")
     lines.append("    integer :: idir, ii, jj")
@@ -7031,11 +7106,12 @@ def _generate_multisize_outlined_test_vector_forward(func_name, src_file, src_st
         lines.append("      end do")
         lines.append("    end do")
         lines.append("")
-        lines.append("    do idir = 1, nbdirs")
-        lines.append("      call random_number(temp_real)")
-        lines.append("      call random_number(temp_imag)")
-        lines.append("      alpha_dv(idir) = cmplx(temp_real*2.0 - 1.0, temp_imag*2.0 - 1.0, kind=kind(alpha_dv))")
-        lines.append("    end do")
+        if not scs_ab:
+            lines.append("    do idir = 1, nbdirs")
+            lines.append("      call random_number(temp_real)")
+            lines.append("      call random_number(temp_imag)")
+            lines.append("      alpha_dv(idir) = cmplx(temp_real*2.0 - 1.0, temp_imag*2.0 - 1.0, kind=kind(alpha_dv))")
+            lines.append("    end do")
         lines.append("    do idir = 1, nbdirs")
         lines.append("      do jj = 1, n")
         lines.append("        do ii = 1, n")
@@ -7054,11 +7130,12 @@ def _generate_multisize_outlined_test_vector_forward(func_name, src_file, src_st
         lines.append("        end do")
         lines.append("      end do")
         lines.append("    end do")
-        lines.append("    do idir = 1, nbdirs")
-        lines.append("      call random_number(temp_real)")
-        lines.append("      call random_number(temp_imag)")
-        lines.append("      beta_dv(idir) = cmplx(temp_real*2.0 - 1.0, temp_imag*2.0 - 1.0, kind=kind(beta_dv))")
-        lines.append("    end do")
+        if not scs_ab:
+            lines.append("    do idir = 1, nbdirs")
+            lines.append("      call random_number(temp_real)")
+            lines.append("      call random_number(temp_imag)")
+            lines.append("      beta_dv(idir) = cmplx(temp_real*2.0 - 1.0, temp_imag*2.0 - 1.0, kind=kind(beta_dv))")
+            lines.append("    end do")
         lines.append("    do idir = 1, nbdirs")
         lines.append("      do jj = 1, n")
         lines.append("        do ii = 1, n")
@@ -7080,10 +7157,11 @@ def _generate_multisize_outlined_test_vector_forward(func_name, src_file, src_st
         lines.append("    call random_number(c)")
         lines.append("    c = c * 2.0d0 - 1.0d0")
         lines.append("")
-        lines.append("    do idir = 1, nbdirs")
-        lines.append("      call random_number(temp_real)")
-        lines.append("      alpha_dv(idir) = temp_real * 2.0d0 - 1.0d0")
-        lines.append("    end do")
+        if not scs_ab:
+            lines.append("    do idir = 1, nbdirs")
+            lines.append("      call random_number(temp_real)")
+            lines.append("      alpha_dv(idir) = temp_real * 2.0d0 - 1.0d0")
+            lines.append("    end do")
         lines.append("    do idir = 1, nbdirs")
         lines.append("      call random_number(a_dv(idir,:,:))")
         lines.append("      a_dv(idir,:,:) = a_dv(idir,:,:) * 2.0d0 - 1.0d0")
@@ -7092,119 +7170,202 @@ def _generate_multisize_outlined_test_vector_forward(func_name, src_file, src_st
         lines.append("      call random_number(b_dv(idir,:,:))")
         lines.append("      b_dv(idir,:,:) = b_dv(idir,:,:) * 2.0d0 - 1.0d0")
         lines.append("    end do")
-        lines.append("    do idir = 1, nbdirs")
-        lines.append("      call random_number(temp_real)")
-        lines.append("      beta_dv(idir) = temp_real * 2.0d0 - 1.0d0")
-        lines.append("    end do")
+        if not scs_ab:
+            lines.append("    do idir = 1, nbdirs")
+            lines.append("      call random_number(temp_real)")
+            lines.append("      beta_dv(idir) = temp_real * 2.0d0 - 1.0d0")
+            lines.append("    end do")
         lines.append("    do idir = 1, nbdirs")
         lines.append("      call random_number(c_dv(idir,:,:))")
         lines.append("      c_dv(idir,:,:) = c_dv(idir,:,:) * 2.0d0 - 1.0d0")
         lines.append("    end do")
     lines.append("")
     lines.append("    alpha_orig = alpha")
-    lines.append("    alpha_dv_orig = alpha_dv")
+    if not scs_ab:
+        lines.append("    alpha_dv_orig = alpha_dv")
     lines.append("    a_orig = a")
     lines.append("    a_dv_orig = a_dv")
     lines.append("    b_orig = b")
     lines.append("    b_dv_orig = b_dv")
     lines.append("    beta_orig = beta")
-    lines.append("    beta_dv_orig = beta_dv")
+    if not scs_ab:
+        lines.append("    beta_dv_orig = beta_dv")
     lines.append("    c_orig = c")
     lines.append("    c_dv_orig = c_dv")
     lines.append("")
     lines.append(f"    write(*,*) 'Testing {func_name} (Vector Forward, n =', n, ')'")
     lines.append("")
-    lines.append(f"    call {func_name.lower()}_dv(transa, transb, msize, nsize, ksize, alpha, alpha_dv, a, a_dv, lda_val, b, b_dv, ldb_val, beta, beta_dv, c, c_dv, ldc_val, nbdirs)")
+    if scs_ab:
+        lines.append(f"    call {func_name.lower()}_dv(transa, transb, msize, nsize, ksize, alpha, a, a_dv, lda_val, b, b_dv, ldb_val, beta, c, c_dv, ldc_val, nbdirs)")
+    else:
+        lines.append(f"    call {func_name.lower()}_dv(transa, transb, msize, nsize, ksize, alpha, alpha_dv, a, a_dv, lda_val, b, b_dv, ldb_val, beta, beta_dv, c, c_dv, ldc_val, nbdirs)")
     lines.append("")
     lines.append("    write(*,*) 'Function calls completed successfully'")
     lines.append("")
-    lines.append("    call check_derivatives_numerically(n, nbdirs, transa, transb, msize, nsize, ksize, lda_val, ldb_val, ldc_val, alpha_orig, alpha_dv_orig, a_orig, a_dv_orig, b_orig, b_dv_orig, beta_orig, beta_dv_orig, c_orig, c_dv_orig, c_dv, passed)")
+    if scs_ab:
+        lines.append("    call check_derivatives_numerically(n, nbdirs, transa, transb, msize, nsize, ksize, lda_val, ldb_val, ldc_val, alpha_orig, a_orig, a_dv_orig, b_orig, b_dv_orig, beta_orig, c_orig, c_dv_orig, c_dv, passed)")
+    else:
+        lines.append("    call check_derivatives_numerically(n, nbdirs, transa, transb, msize, nsize, ksize, lda_val, ldb_val, ldc_val, alpha_orig, alpha_dv_orig, a_orig, a_dv_orig, b_orig, b_dv_orig, beta_orig, beta_dv_orig, c_orig, c_dv_orig, c_dv, passed)")
     lines.append("")
     lines.append("  end subroutine run_test_for_size")
     lines.append("")
-    lines.append("  subroutine check_derivatives_numerically(n, nbdirs, transa, transb, msize, nsize, ksize, lda_val, ldb_val, ldc_val, alpha_orig, alpha_dv_orig, a_orig, a_dv_orig, b_orig, b_dv_orig, beta_orig, beta_dv_orig, c_orig, c_dv_orig, c_dv, passed)")
-    lines.append("    implicit none")
-    lines.append("    integer, intent(in) :: n, nbdirs")
-    lines.append("    character, intent(in) :: transa, transb")
-    lines.append("    integer, intent(in) :: msize, nsize, ksize, lda_val, ldb_val, ldc_val")
-    lines.append(f"    {elem_type}, intent(in) :: alpha_orig, beta_orig")
-    lines.append(f"    {elem_type}, intent(in) :: alpha_dv_orig(nbdirs), beta_dv_orig(nbdirs)")
-    lines.append(f"    {elem_type}, intent(in) :: a_orig(n,n), a_dv_orig(nbdirs,n,n)")
-    lines.append(f"    {elem_type}, intent(in) :: b_orig(n,n), b_dv_orig(nbdirs,n,n)")
-    lines.append(f"    {elem_type}, intent(in) :: c_orig(n,n), c_dv_orig(nbdirs,n,n)")
-    lines.append(f"    {elem_type}, intent(in) :: c_dv(nbdirs,n,n)")
-    lines.append("    logical, intent(out) :: passed")
-    lines.append("")
-    lines.append(f"    {precision_type}, parameter :: h = {h_val}")
-    lines.append(f"    {precision_type} :: relative_error, max_error, abs_error, abs_reference, error_bound")
-    lines.append(f"    {elem_type} :: central_diff, ad_result")
-    lines.append("    logical :: has_large_errors")
-    lines.append(f"    {elem_type}, dimension(n,n) :: c_forward, c_backward")
-    lines.append("    integer :: i, j, idir")
-    lines.append(f"    {elem_type} :: alpha, beta")
-    lines.append(f"    {elem_type}, dimension(n,n) :: a, b, c")
-    lines.append("")
-    lines.append("    max_error = 0.0e0")
-    lines.append("    has_large_errors = .false.")
-    lines.append("")
-    lines.append("    write(*,*) 'Checking derivatives against numerical differentiation:'")
-    lines.append("    write(*,*) 'Step size h =', h")
-    lines.append("")
-    lines.append("    do idir = 1, nbdirs")
-    lines.append("      alpha = alpha_orig + h * alpha_dv_orig(idir)")
-    lines.append("      a = a_orig + h * a_dv_orig(idir,:,:)")
-    lines.append("      b = b_orig + h * b_dv_orig(idir,:,:)")
-    lines.append("      beta = beta_orig + h * beta_dv_orig(idir)")
-    lines.append("      c = c_orig + h * c_dv_orig(idir,:,:)")
-    lines.append(f"      call {func_name.lower()}(transa, transb, msize, nsize, ksize, alpha, a, lda_val, b, ldb_val, beta, c, ldc_val)")
-    lines.append("      c_forward = c")
-    lines.append("      alpha = alpha_orig - h * alpha_dv_orig(idir)")
-    lines.append("      a = a_orig - h * a_dv_orig(idir,:,:)")
-    lines.append("      b = b_orig - h * b_dv_orig(idir,:,:)")
-    lines.append("      beta = beta_orig - h * beta_dv_orig(idir)")
-    lines.append("      c = c_orig - h * c_dv_orig(idir,:,:)")
-    lines.append(f"      call {func_name.lower()}(transa, transb, msize, nsize, ksize, alpha, a, lda_val, b, ldb_val, beta, c, ldc_val)")
-    lines.append("      c_backward = c")
-    lines.append("      do j = 1, min(2, n)")
-    lines.append("        do i = 1, min(2, n)")
-    lines.append("          central_diff = (c_forward(i,j) - c_backward(i,j)) / (2.0e0 * h)")
-    lines.append("          ad_result = c_dv(idir,i,j)")
-    lines.append("          abs_error = abs(central_diff - ad_result)")
-    lines.append("          abs_reference = abs(ad_result)")
-    lines.append(f"          error_bound = {rtol_atol} + {rtol_atol} * abs_reference")
-    lines.append("          if (abs_error > error_bound) then")
-    lines.append("            has_large_errors = .true.")
-    lines.append("    write(*,*) '  Large error in direction', idir, ' output C(', i, ',', j, '):'")
-    lines.append("    write(*,*) '    Central diff: ', central_diff")
-    lines.append("    write(*,*) '    AD result:   ', ad_result")
-    lines.append("          end if")
-    lines.append("          relative_error = abs_error / max(abs_reference, 1.0e-10)")
-    lines.append("          max_error = max(max_error, relative_error)")
-    lines.append("        end do")
-    lines.append("      end do")
-    lines.append("    end do")
-    lines.append("")
-    lines.append("    write(*,*) 'Maximum relative error:', max_error")
-    lines.append(f"    write(*,*) 'Tolerance thresholds: rtol={rtol_atol}, atol={rtol_atol}'")
-    lines.append("    passed = .not. has_large_errors")
-    lines.append("    if (has_large_errors) then")
-    lines.append("      write(*,*) 'FAIL: Derivatives are outside tolerance'")
-    lines.append("    else")
-    lines.append("      write(*,*) 'PASS: Derivatives are within tolerance (rtol + atol)'")
-    lines.append("    end if")
-    lines.append("")
-    lines.append("  end subroutine check_derivatives_numerically")
+    if scs_ab:
+        lines.append("  subroutine check_derivatives_numerically(n, nbdirs, transa, transb, msize, nsize, ksize, lda_val, ldb_val, ldc_val, alpha_orig, a_orig, a_dv_orig, b_orig, b_dv_orig, beta_orig, c_orig, c_dv_orig, c_dv, passed)")
+        lines.append("    implicit none")
+        lines.append("    integer, intent(in) :: n, nbdirs")
+        lines.append("    character, intent(in) :: transa, transb")
+        lines.append("    integer, intent(in) :: msize, nsize, ksize, lda_val, ldb_val, ldc_val")
+        lines.append(f"    {elem_type}, intent(in) :: alpha_orig, beta_orig")
+        lines.append(f"    {elem_type}, intent(in) :: a_orig(n,n), a_dv_orig(nbdirs,n,n)")
+        lines.append(f"    {elem_type}, intent(in) :: b_orig(n,n), b_dv_orig(nbdirs,n,n)")
+        lines.append(f"    {elem_type}, intent(in) :: c_orig(n,n), c_dv_orig(nbdirs,n,n)")
+        lines.append(f"    {elem_type}, intent(in) :: c_dv(nbdirs,n,n)")
+        lines.append("    logical, intent(out) :: passed")
+        lines.append("")
+        lines.append(f"    {precision_type}, parameter :: h = {h_val}")
+        lines.append(f"    {precision_type} :: relative_error, max_error, abs_error, abs_reference, error_bound")
+        lines.append(f"    {elem_type} :: central_diff, ad_result")
+        lines.append("    logical :: has_large_errors")
+        lines.append(f"    {elem_type}, dimension(n,n) :: c_forward, c_backward")
+        lines.append("    integer :: i, j, idir")
+        lines.append(f"    {elem_type} :: alpha, beta")
+        lines.append(f"    {elem_type}, dimension(n,n) :: a, b, c")
+        lines.append("")
+        lines.append("    max_error = 0.0e0")
+        lines.append("    has_large_errors = .false.")
+        lines.append("")
+        lines.append("    write(*,*) 'Checking derivatives against numerical differentiation:'")
+        lines.append("    write(*,*) 'Step size h =', h")
+        lines.append("")
+        lines.append("    do idir = 1, nbdirs")
+        lines.append("      alpha = alpha_orig")
+        lines.append("      a = a_orig + h * a_dv_orig(idir,:,:)")
+        lines.append("      b = b_orig + h * b_dv_orig(idir,:,:)")
+        lines.append("      beta = beta_orig")
+        lines.append("      c = c_orig + h * c_dv_orig(idir,:,:)")
+        lines.append(f"      call {func_name.lower()}(transa, transb, msize, nsize, ksize, alpha, a, lda_val, b, ldb_val, beta, c, ldc_val)")
+        lines.append("      c_forward = c")
+        lines.append("      alpha = alpha_orig")
+        lines.append("      a = a_orig - h * a_dv_orig(idir,:,:)")
+        lines.append("      b = b_orig - h * b_dv_orig(idir,:,:)")
+        lines.append("      beta = beta_orig")
+        lines.append("      c = c_orig - h * c_dv_orig(idir,:,:)")
+        lines.append(f"      call {func_name.lower()}(transa, transb, msize, nsize, ksize, alpha, a, lda_val, b, ldb_val, beta, c, ldc_val)")
+        lines.append("      c_backward = c")
+        lines.append("      do j = 1, min(2, n)")
+        lines.append("        do i = 1, min(2, n)")
+        lines.append("          central_diff = (c_forward(i,j) - c_backward(i,j)) / (2.0e0 * h)")
+        lines.append("          ad_result = c_dv(idir,i,j)")
+        lines.append("          abs_error = abs(central_diff - ad_result)")
+        lines.append("          abs_reference = abs(ad_result)")
+        lines.append(f"          error_bound = {rtol_atol} + {rtol_atol} * abs_reference")
+        lines.append("          if (abs_error > error_bound) then")
+        lines.append("            has_large_errors = .true.")
+        lines.append("    write(*,*) '  Large error in direction', idir, ' output C(', i, ',', j, '):'")
+        lines.append("    write(*,*) '    Central diff: ', central_diff")
+        lines.append("    write(*,*) '    AD result:   ', ad_result")
+        lines.append("          end if")
+        lines.append("          relative_error = abs_error / max(abs_reference, 1.0e-10)")
+        lines.append("          max_error = max(max_error, relative_error)")
+        lines.append("        end do")
+        lines.append("      end do")
+        lines.append("    end do")
+        lines.append("")
+        lines.append("    write(*,*) 'Maximum relative error:', max_error")
+        lines.append(f"    write(*,*) 'Tolerance thresholds: rtol={rtol_atol}, atol={rtol_atol}'")
+        lines.append("    passed = .not. has_large_errors")
+        lines.append("    if (has_large_errors) then")
+        lines.append("      write(*,*) 'FAIL: Derivatives are outside tolerance'")
+        lines.append("    else")
+        lines.append("      write(*,*) 'PASS: Derivatives are within tolerance (rtol + atol)'")
+        lines.append("    end if")
+        lines.append("")
+        lines.append("  end subroutine check_derivatives_numerically")
+    else:
+        lines.append("  subroutine check_derivatives_numerically(n, nbdirs, transa, transb, msize, nsize, ksize, lda_val, ldb_val, ldc_val, alpha_orig, alpha_dv_orig, a_orig, a_dv_orig, b_orig, b_dv_orig, beta_orig, beta_dv_orig, c_orig, c_dv_orig, c_dv, passed)")
+        lines.append("    implicit none")
+        lines.append("    integer, intent(in) :: n, nbdirs")
+        lines.append("    character, intent(in) :: transa, transb")
+        lines.append("    integer, intent(in) :: msize, nsize, ksize, lda_val, ldb_val, ldc_val")
+        lines.append(f"    {elem_type}, intent(in) :: alpha_orig, beta_orig")
+        lines.append(f"    {elem_type}, intent(in) :: alpha_dv_orig(nbdirs), beta_dv_orig(nbdirs)")
+        lines.append(f"    {elem_type}, intent(in) :: a_orig(n,n), a_dv_orig(nbdirs,n,n)")
+        lines.append(f"    {elem_type}, intent(in) :: b_orig(n,n), b_dv_orig(nbdirs,n,n)")
+        lines.append(f"    {elem_type}, intent(in) :: c_orig(n,n), c_dv_orig(nbdirs,n,n)")
+        lines.append(f"    {elem_type}, intent(in) :: c_dv(nbdirs,n,n)")
+        lines.append("    logical, intent(out) :: passed")
+        lines.append("")
+        lines.append(f"    {precision_type}, parameter :: h = {h_val}")
+        lines.append(f"    {precision_type} :: relative_error, max_error, abs_error, abs_reference, error_bound")
+        lines.append(f"    {elem_type} :: central_diff, ad_result")
+        lines.append("    logical :: has_large_errors")
+        lines.append(f"    {elem_type}, dimension(n,n) :: c_forward, c_backward")
+        lines.append("    integer :: i, j, idir")
+        lines.append(f"    {elem_type} :: alpha, beta")
+        lines.append(f"    {elem_type}, dimension(n,n) :: a, b, c")
+        lines.append("")
+        lines.append("    max_error = 0.0e0")
+        lines.append("    has_large_errors = .false.")
+        lines.append("")
+        lines.append("    write(*,*) 'Checking derivatives against numerical differentiation:'")
+        lines.append("    write(*,*) 'Step size h =', h")
+        lines.append("")
+        lines.append("    do idir = 1, nbdirs")
+        lines.append("      alpha = alpha_orig + h * alpha_dv_orig(idir)")
+        lines.append("      a = a_orig + h * a_dv_orig(idir,:,:)")
+        lines.append("      b = b_orig + h * b_dv_orig(idir,:,:)")
+        lines.append("      beta = beta_orig + h * beta_dv_orig(idir)")
+        lines.append("      c = c_orig + h * c_dv_orig(idir,:,:)")
+        lines.append(f"      call {func_name.lower()}(transa, transb, msize, nsize, ksize, alpha, a, lda_val, b, ldb_val, beta, c, ldc_val)")
+        lines.append("      c_forward = c")
+        lines.append("      alpha = alpha_orig - h * alpha_dv_orig(idir)")
+        lines.append("      a = a_orig - h * a_dv_orig(idir,:,:)")
+        lines.append("      b = b_orig - h * b_dv_orig(idir,:,:)")
+        lines.append("      beta = beta_orig - h * beta_dv_orig(idir)")
+        lines.append("      c = c_orig - h * c_dv_orig(idir,:,:)")
+        lines.append(f"      call {func_name.lower()}(transa, transb, msize, nsize, ksize, alpha, a, lda_val, b, ldb_val, beta, c, ldc_val)")
+        lines.append("      c_backward = c")
+        lines.append("      do j = 1, min(2, n)")
+        lines.append("        do i = 1, min(2, n)")
+        lines.append("          central_diff = (c_forward(i,j) - c_backward(i,j)) / (2.0e0 * h)")
+        lines.append("          ad_result = c_dv(idir,i,j)")
+        lines.append("          abs_error = abs(central_diff - ad_result)")
+        lines.append("          abs_reference = abs(ad_result)")
+        lines.append(f"          error_bound = {rtol_atol} + {rtol_atol} * abs_reference")
+        lines.append("          if (abs_error > error_bound) then")
+        lines.append("            has_large_errors = .true.")
+        lines.append("    write(*,*) '  Large error in direction', idir, ' output C(', i, ',', j, '):'")
+        lines.append("    write(*,*) '    Central diff: ', central_diff")
+        lines.append("    write(*,*) '    AD result:   ', ad_result")
+        lines.append("          end if")
+        lines.append("          relative_error = abs_error / max(abs_reference, 1.0e-10)")
+        lines.append("          max_error = max(max_error, relative_error)")
+        lines.append("        end do")
+        lines.append("      end do")
+        lines.append("    end do")
+        lines.append("")
+        lines.append("    write(*,*) 'Maximum relative error:', max_error")
+        lines.append(f"    write(*,*) 'Tolerance thresholds: rtol={rtol_atol}, atol={rtol_atol}'")
+        lines.append("    passed = .not. has_large_errors")
+        lines.append("    if (has_large_errors) then")
+        lines.append("      write(*,*) 'FAIL: Derivatives are outside tolerance'")
+        lines.append("    else")
+        lines.append("      write(*,*) 'PASS: Derivatives are within tolerance (rtol + atol)'")
+        lines.append("    end if")
+        lines.append("")
+        lines.append("  end subroutine check_derivatives_numerically")
     lines.append("")
     lines.append(f"end program test_{prog_name}_vector_forward")
     return "\n".join(lines)
 
 
-def _generate_multisize_outlined_test_vector_forward_gemv(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir):
+def _generate_multisize_outlined_test_vector_forward_gemv(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir, special_const_scalars=False):
     """
     Multi-size outlined vector-forward harness for GEMV-like routines.
     Puts size-dependent declarations inside run_test_for_size/check (matches scalar style).
     """
     prog_name = src_stem
+    scs_ab = _vf_special_const_mode(func_name, special_const_scalars) == "gemv"
     is_complex = func_name.upper().startswith('C') or func_name.upper().startswith('Z')
     elem_type = get_complex_type(func_name) if is_complex else precision_type
     is_single = func_name.upper().startswith('S') or func_name.upper().startswith('C')
@@ -7261,11 +7422,13 @@ def _generate_multisize_outlined_test_vector_forward_gemv(func_name, src_file, s
     lines.append(f"    {elem_type} :: alpha, beta")
     lines.append(f"    {elem_type}, dimension(n,n) :: a")
     lines.append(f"    {elem_type}, dimension(n) :: x, y")
-    lines.append(f"    {elem_type}, dimension(nbdirs) :: alpha_dv, beta_dv")
+    if not scs_ab:
+        lines.append(f"    {elem_type}, dimension(nbdirs) :: alpha_dv, beta_dv")
     lines.append(f"    {elem_type}, dimension(nbdirs,n,n) :: a_dv")
     lines.append(f"    {elem_type}, dimension(nbdirs,n) :: x_dv, y_dv")
     lines.append(f"    {elem_type} :: alpha_orig, beta_orig")
-    lines.append(f"    {elem_type}, dimension(nbdirs) :: alpha_dv_orig, beta_dv_orig")
+    if not scs_ab:
+        lines.append(f"    {elem_type}, dimension(nbdirs) :: alpha_dv_orig, beta_dv_orig")
     lines.append(f"    {elem_type}, dimension(n,n) :: a_orig")
     lines.append(f"    {elem_type}, dimension(nbdirs,n,n) :: a_dv_orig")
     lines.append(f"    {elem_type}, dimension(n) :: x_orig, y_orig")
@@ -7305,11 +7468,12 @@ def _generate_multisize_outlined_test_vector_forward_gemv(func_name, src_file, s
         lines.append("      y(ii) = cmplx(temp_real*2.0 - 1.0, temp_imag*2.0 - 1.0, kind=kind(y))")
         lines.append("    end do")
         lines.append("")
-        lines.append("    do idir = 1, nbdirs")
-        lines.append("      call random_number(temp_real)")
-        lines.append("      call random_number(temp_imag)")
-        lines.append("      alpha_dv(idir) = cmplx(temp_real*2.0 - 1.0, temp_imag*2.0 - 1.0, kind=kind(alpha_dv))")
-        lines.append("    end do")
+        if not scs_ab:
+            lines.append("    do idir = 1, nbdirs")
+            lines.append("      call random_number(temp_real)")
+            lines.append("      call random_number(temp_imag)")
+            lines.append("      alpha_dv(idir) = cmplx(temp_real*2.0 - 1.0, temp_imag*2.0 - 1.0, kind=kind(alpha_dv))")
+            lines.append("    end do")
         lines.append("    do idir = 1, nbdirs")
         lines.append("      do jj = 1, n")
         lines.append("        do ii = 1, n")
@@ -7326,11 +7490,12 @@ def _generate_multisize_outlined_test_vector_forward_gemv(func_name, src_file, s
         lines.append("        x_dv(idir,ii) = cmplx(temp_real*2.0 - 1.0, temp_imag*2.0 - 1.0, kind=kind(x_dv))")
         lines.append("      end do")
         lines.append("    end do")
-        lines.append("    do idir = 1, nbdirs")
-        lines.append("      call random_number(temp_real)")
-        lines.append("      call random_number(temp_imag)")
-        lines.append("      beta_dv(idir) = cmplx(temp_real*2.0 - 1.0, temp_imag*2.0 - 1.0, kind=kind(beta_dv))")
-        lines.append("    end do")
+        if not scs_ab:
+            lines.append("    do idir = 1, nbdirs")
+            lines.append("      call random_number(temp_real)")
+            lines.append("      call random_number(temp_imag)")
+            lines.append("      beta_dv(idir) = cmplx(temp_real*2.0 - 1.0, temp_imag*2.0 - 1.0, kind=kind(beta_dv))")
+            lines.append("    end do")
         lines.append("    do idir = 1, nbdirs")
         lines.append("      do ii = 1, n")
         lines.append("        call random_number(temp_real)")
@@ -7350,10 +7515,11 @@ def _generate_multisize_outlined_test_vector_forward_gemv(func_name, src_file, s
         lines.append("    call random_number(y)")
         lines.append("    y = y * 2.0d0 - 1.0d0")
         lines.append("")
-        lines.append("    do idir = 1, nbdirs")
-        lines.append("      call random_number(temp_real)")
-        lines.append("      alpha_dv(idir) = temp_real * 2.0d0 - 1.0d0")
-        lines.append("    end do")
+        if not scs_ab:
+            lines.append("    do idir = 1, nbdirs")
+            lines.append("      call random_number(temp_real)")
+            lines.append("      alpha_dv(idir) = temp_real * 2.0d0 - 1.0d0")
+            lines.append("    end do")
         lines.append("    do idir = 1, nbdirs")
         lines.append("      call random_number(a_dv(idir,:,:))")
         lines.append("      a_dv(idir,:,:) = a_dv(idir,:,:) * 2.0d0 - 1.0d0")
@@ -7362,102 +7528,178 @@ def _generate_multisize_outlined_test_vector_forward_gemv(func_name, src_file, s
         lines.append("      call random_number(x_dv(idir,:))")
         lines.append("      x_dv(idir,:) = x_dv(idir,:) * 2.0d0 - 1.0d0")
         lines.append("    end do")
-        lines.append("    do idir = 1, nbdirs")
-        lines.append("      call random_number(temp_real)")
-        lines.append("      beta_dv(idir) = temp_real * 2.0d0 - 1.0d0")
-        lines.append("    end do")
+        if not scs_ab:
+            lines.append("    do idir = 1, nbdirs")
+            lines.append("      call random_number(temp_real)")
+            lines.append("      beta_dv(idir) = temp_real * 2.0d0 - 1.0d0")
+            lines.append("    end do")
         lines.append("    do idir = 1, nbdirs")
         lines.append("      call random_number(y_dv(idir,:))")
         lines.append("      y_dv(idir,:) = y_dv(idir,:) * 2.0d0 - 1.0d0")
         lines.append("    end do")
     lines.append("")
     lines.append("    alpha_orig = alpha")
-    lines.append("    alpha_dv_orig = alpha_dv")
+    if not scs_ab:
+        lines.append("    alpha_dv_orig = alpha_dv")
     lines.append("    a_orig = a")
     lines.append("    a_dv_orig = a_dv")
     lines.append("    x_orig = x")
     lines.append("    x_dv_orig = x_dv")
     lines.append("    beta_orig = beta")
-    lines.append("    beta_dv_orig = beta_dv")
+    if not scs_ab:
+        lines.append("    beta_dv_orig = beta_dv")
     lines.append("    y_orig = y")
     lines.append("    y_dv_orig = y_dv")
     lines.append("")
     lines.append(f"    write(*,*) 'Testing {func_name} (Vector Forward, n =', n, ')'")
     lines.append("")
-    lines.append(f"    call {func_name.lower()}_dv(trans, msize, nsize, alpha, alpha_dv, a, a_dv, lda_val, x, x_dv, incx_val, beta, beta_dv, y, y_dv, incy_val, nbdirs)")
+    if scs_ab:
+        lines.append(f"    call {func_name.lower()}_dv(trans, msize, nsize, alpha, a, a_dv, lda_val, x, x_dv, incx_val, beta, y, y_dv, incy_val, nbdirs)")
+    else:
+        lines.append(f"    call {func_name.lower()}_dv(trans, msize, nsize, alpha, alpha_dv, a, a_dv, lda_val, x, x_dv, incx_val, beta, beta_dv, y, y_dv, incy_val, nbdirs)")
     lines.append("")
     lines.append("    write(*,*) 'Function calls completed successfully'")
     lines.append("")
-    lines.append(f"    call check_derivatives_numerically(n, nbdirs, trans, msize, nsize, lda_val, incx_val, incy_val, alpha_orig, alpha_dv_orig, a_orig, a_dv_orig, x_orig, x_dv_orig, beta_orig, beta_dv_orig, y_orig, y_dv_orig, y_dv, passed)")
+    if scs_ab:
+        lines.append(f"    call check_derivatives_numerically(n, nbdirs, trans, msize, nsize, lda_val, incx_val, incy_val, alpha_orig, a_orig, a_dv_orig, x_orig, x_dv_orig, beta_orig, y_orig, y_dv_orig, y_dv, passed)")
+    else:
+        lines.append(f"    call check_derivatives_numerically(n, nbdirs, trans, msize, nsize, lda_val, incx_val, incy_val, alpha_orig, alpha_dv_orig, a_orig, a_dv_orig, x_orig, x_dv_orig, beta_orig, beta_dv_orig, y_orig, y_dv_orig, y_dv, passed)")
     lines.append("")
     lines.append("  end subroutine run_test_for_size")
     lines.append("")
-    lines.append("  subroutine check_derivatives_numerically(n, nbdirs, trans, msize, nsize, lda_val, incx_val, incy_val, alpha_orig, alpha_dv_orig, a_orig, a_dv_orig, x_orig, x_dv_orig, beta_orig, beta_dv_orig, y_orig, y_dv_orig, y_dv, passed)")
-    lines.append("    implicit none")
-    lines.append("    integer, intent(in) :: n, nbdirs")
-    lines.append("    character, intent(in) :: trans")
-    lines.append("    integer, intent(in) :: msize, nsize, lda_val, incx_val, incy_val")
-    lines.append(f"    {elem_type}, intent(in) :: alpha_orig, beta_orig")
-    lines.append(f"    {elem_type}, intent(in) :: alpha_dv_orig(nbdirs), beta_dv_orig(nbdirs)")
-    lines.append(f"    {elem_type}, intent(in) :: a_orig(n,n), a_dv_orig(nbdirs,n,n)")
-    lines.append(f"    {elem_type}, intent(in) :: x_orig(n), x_dv_orig(nbdirs,n)")
-    lines.append(f"    {elem_type}, intent(in) :: y_orig(n), y_dv_orig(nbdirs,n)")
-    lines.append(f"    {elem_type}, intent(in) :: y_dv(nbdirs,n)")
-    lines.append("    logical, intent(out) :: passed")
-    lines.append("")
-    lines.append(f"    {precision_type}, parameter :: h = {h_val}")
-    lines.append(f"    {precision_type} :: relative_error, max_error, abs_error, abs_reference, error_bound")
-    lines.append(f"    {elem_type} :: central_diff, ad_result")
-    lines.append("    logical :: has_large_errors")
-    lines.append(f"    {elem_type}, dimension(n) :: y_forward, y_backward")
-    lines.append("    integer :: i, idir")
-    lines.append(f"    {elem_type} :: alpha, beta")
-    lines.append(f"    {elem_type}, dimension(n,n) :: a")
-    lines.append(f"    {elem_type}, dimension(n) :: x, y")
-    lines.append("")
-    lines.append("    max_error = 0.0e0")
-    lines.append("    has_large_errors = .false.")
-    lines.append("")
-    lines.append("    write(*,*) 'Checking derivatives against numerical differentiation:'")
-    lines.append("    write(*,*) 'Step size h =', h")
-    lines.append("")
-    lines.append("    do idir = 1, nbdirs")
-    lines.append("      alpha = alpha_orig + h * alpha_dv_orig(idir)")
-    lines.append("      a = a_orig + h * a_dv_orig(idir,:,:)")
-    lines.append("      x = x_orig + h * x_dv_orig(idir,:)")
-    lines.append("      beta = beta_orig + h * beta_dv_orig(idir)")
-    lines.append("      y = y_orig + h * y_dv_orig(idir,:)")
-    lines.append(f"      call {func_name.lower()}(trans, msize, nsize, alpha, a, lda_val, x, incx_val, beta, y, incy_val)")
-    lines.append("      y_forward = y")
-    lines.append("      alpha = alpha_orig - h * alpha_dv_orig(idir)")
-    lines.append("      a = a_orig - h * a_dv_orig(idir,:,:)")
-    lines.append("      x = x_orig - h * x_dv_orig(idir,:)")
-    lines.append("      beta = beta_orig - h * beta_dv_orig(idir)")
-    lines.append("      y = y_orig - h * y_dv_orig(idir,:)")
-    lines.append(f"      call {func_name.lower()}(trans, msize, nsize, alpha, a, lda_val, x, incx_val, beta, y, incy_val)")
-    lines.append("      y_backward = y")
-    lines.append("      do i = 1, min(4, n)")
-    lines.append("        central_diff = (y_forward(i) - y_backward(i)) / (2.0e0 * h)")
-    lines.append("        ad_result = y_dv(idir,i)")
-    lines.append("        abs_error = abs(central_diff - ad_result)")
-    lines.append("        abs_reference = abs(ad_result)")
-    lines.append(f"        error_bound = {rtol_atol} + {rtol_atol} * abs_reference")
-    lines.append("        if (abs_error > error_bound) has_large_errors = .true.")
-    lines.append("        relative_error = abs_error / max(abs_reference, 1.0e-10)")
-    lines.append("        max_error = max(max_error, relative_error)")
-    lines.append("      end do")
-    lines.append("    end do")
-    lines.append("")
-    lines.append("    write(*,*) 'Maximum relative error:', max_error")
-    lines.append(f"    write(*,*) 'Tolerance thresholds: rtol={rtol_atol}, atol={rtol_atol}'")
-    lines.append("    passed = .not. has_large_errors")
-    lines.append("    if (has_large_errors) then")
-    lines.append("      write(*,*) 'FAIL: Derivatives are outside tolerance'")
-    lines.append("    else")
-    lines.append("      write(*,*) 'PASS: Derivatives are within tolerance (rtol + atol)'")
-    lines.append("    end if")
-    lines.append("")
-    lines.append("  end subroutine check_derivatives_numerically")
+    if scs_ab:
+        lines.append("  subroutine check_derivatives_numerically(n, nbdirs, trans, msize, nsize, lda_val, incx_val, incy_val, alpha_orig, a_orig, a_dv_orig, x_orig, x_dv_orig, beta_orig, y_orig, y_dv_orig, y_dv, passed)")
+        lines.append("    implicit none")
+        lines.append("    integer, intent(in) :: n, nbdirs")
+        lines.append("    character, intent(in) :: trans")
+        lines.append("    integer, intent(in) :: msize, nsize, lda_val, incx_val, incy_val")
+        lines.append(f"    {elem_type}, intent(in) :: alpha_orig, beta_orig")
+        lines.append(f"    {elem_type}, intent(in) :: a_orig(n,n), a_dv_orig(nbdirs,n,n)")
+        lines.append(f"    {elem_type}, intent(in) :: x_orig(n), x_dv_orig(nbdirs,n)")
+        lines.append(f"    {elem_type}, intent(in) :: y_orig(n), y_dv_orig(nbdirs,n)")
+        lines.append(f"    {elem_type}, intent(in) :: y_dv(nbdirs,n)")
+        lines.append("    logical, intent(out) :: passed")
+        lines.append("")
+        lines.append(f"    {precision_type}, parameter :: h = {h_val}")
+        lines.append(f"    {precision_type} :: relative_error, max_error, abs_error, abs_reference, error_bound")
+        lines.append(f"    {elem_type} :: central_diff, ad_result")
+        lines.append("    logical :: has_large_errors")
+        lines.append(f"    {elem_type}, dimension(n) :: y_forward, y_backward")
+        lines.append("    integer :: i, idir")
+        lines.append(f"    {elem_type} :: alpha, beta")
+        lines.append(f"    {elem_type}, dimension(n,n) :: a")
+        lines.append(f"    {elem_type}, dimension(n) :: x, y")
+        lines.append("")
+        lines.append("    max_error = 0.0e0")
+        lines.append("    has_large_errors = .false.")
+        lines.append("")
+        lines.append("    write(*,*) 'Checking derivatives against numerical differentiation:'")
+        lines.append("    write(*,*) 'Step size h =', h")
+        lines.append("")
+        lines.append("    do idir = 1, nbdirs")
+        lines.append("      alpha = alpha_orig")
+        lines.append("      a = a_orig + h * a_dv_orig(idir,:,:)")
+        lines.append("      x = x_orig + h * x_dv_orig(idir,:)")
+        lines.append("      beta = beta_orig")
+        lines.append("      y = y_orig + h * y_dv_orig(idir,:)")
+        lines.append(f"      call {func_name.lower()}(trans, msize, nsize, alpha, a, lda_val, x, incx_val, beta, y, incy_val)")
+        lines.append("      y_forward = y")
+        lines.append("      alpha = alpha_orig")
+        lines.append("      a = a_orig - h * a_dv_orig(idir,:,:)")
+        lines.append("      x = x_orig - h * x_dv_orig(idir,:)")
+        lines.append("      beta = beta_orig")
+        lines.append("      y = y_orig - h * y_dv_orig(idir,:)")
+        lines.append(f"      call {func_name.lower()}(trans, msize, nsize, alpha, a, lda_val, x, incx_val, beta, y, incy_val)")
+        lines.append("      y_backward = y")
+        lines.append("      do i = 1, min(4, n)")
+        lines.append("        central_diff = (y_forward(i) - y_backward(i)) / (2.0e0 * h)")
+        lines.append("        ad_result = y_dv(idir,i)")
+        lines.append("        abs_error = abs(central_diff - ad_result)")
+        lines.append("        abs_reference = abs(ad_result)")
+        lines.append(f"        error_bound = {rtol_atol} + {rtol_atol} * abs_reference")
+        lines.append("        if (abs_error > error_bound) has_large_errors = .true.")
+        lines.append("        relative_error = abs_error / max(abs_reference, 1.0e-10)")
+        lines.append("        max_error = max(max_error, relative_error)")
+        lines.append("      end do")
+        lines.append("    end do")
+        lines.append("")
+        lines.append("    write(*,*) 'Maximum relative error:', max_error")
+        lines.append(f"    write(*,*) 'Tolerance thresholds: rtol={rtol_atol}, atol={rtol_atol}'")
+        lines.append("    passed = .not. has_large_errors")
+        lines.append("    if (has_large_errors) then")
+        lines.append("      write(*,*) 'FAIL: Derivatives are outside tolerance'")
+        lines.append("    else")
+        lines.append("      write(*,*) 'PASS: Derivatives are within tolerance (rtol + atol)'")
+        lines.append("    end if")
+        lines.append("")
+        lines.append("  end subroutine check_derivatives_numerically")
+    else:
+        lines.append("  subroutine check_derivatives_numerically(n, nbdirs, trans, msize, nsize, lda_val, incx_val, incy_val, alpha_orig, alpha_dv_orig, a_orig, a_dv_orig, x_orig, x_dv_orig, beta_orig, beta_dv_orig, y_orig, y_dv_orig, y_dv, passed)")
+        lines.append("    implicit none")
+        lines.append("    integer, intent(in) :: n, nbdirs")
+        lines.append("    character, intent(in) :: trans")
+        lines.append("    integer, intent(in) :: msize, nsize, lda_val, incx_val, incy_val")
+        lines.append(f"    {elem_type}, intent(in) :: alpha_orig, beta_orig")
+        lines.append(f"    {elem_type}, intent(in) :: alpha_dv_orig(nbdirs), beta_dv_orig(nbdirs)")
+        lines.append(f"    {elem_type}, intent(in) :: a_orig(n,n), a_dv_orig(nbdirs,n,n)")
+        lines.append(f"    {elem_type}, intent(in) :: x_orig(n), x_dv_orig(nbdirs,n)")
+        lines.append(f"    {elem_type}, intent(in) :: y_orig(n), y_dv_orig(nbdirs,n)")
+        lines.append(f"    {elem_type}, intent(in) :: y_dv(nbdirs,n)")
+        lines.append("    logical, intent(out) :: passed")
+        lines.append("")
+        lines.append(f"    {precision_type}, parameter :: h = {h_val}")
+        lines.append(f"    {precision_type} :: relative_error, max_error, abs_error, abs_reference, error_bound")
+        lines.append(f"    {elem_type} :: central_diff, ad_result")
+        lines.append("    logical :: has_large_errors")
+        lines.append(f"    {elem_type}, dimension(n) :: y_forward, y_backward")
+        lines.append("    integer :: i, idir")
+        lines.append(f"    {elem_type} :: alpha, beta")
+        lines.append(f"    {elem_type}, dimension(n,n) :: a")
+        lines.append(f"    {elem_type}, dimension(n) :: x, y")
+        lines.append("")
+        lines.append("    max_error = 0.0e0")
+        lines.append("    has_large_errors = .false.")
+        lines.append("")
+        lines.append("    write(*,*) 'Checking derivatives against numerical differentiation:'")
+        lines.append("    write(*,*) 'Step size h =', h")
+        lines.append("")
+        lines.append("    do idir = 1, nbdirs")
+        lines.append("      alpha = alpha_orig + h * alpha_dv_orig(idir)")
+        lines.append("      a = a_orig + h * a_dv_orig(idir,:,:)")
+        lines.append("      x = x_orig + h * x_dv_orig(idir,:)")
+        lines.append("      beta = beta_orig + h * beta_dv_orig(idir)")
+        lines.append("      y = y_orig + h * y_dv_orig(idir,:)")
+        lines.append(f"      call {func_name.lower()}(trans, msize, nsize, alpha, a, lda_val, x, incx_val, beta, y, incy_val)")
+        lines.append("      y_forward = y")
+        lines.append("      alpha = alpha_orig - h * alpha_dv_orig(idir)")
+        lines.append("      a = a_orig - h * a_dv_orig(idir,:,:)")
+        lines.append("      x = x_orig - h * x_dv_orig(idir,:)")
+        lines.append("      beta = beta_orig - h * beta_dv_orig(idir)")
+        lines.append("      y = y_orig - h * y_dv_orig(idir,:)")
+        lines.append(f"      call {func_name.lower()}(trans, msize, nsize, alpha, a, lda_val, x, incx_val, beta, y, incy_val)")
+        lines.append("      y_backward = y")
+        lines.append("      do i = 1, min(4, n)")
+        lines.append("        central_diff = (y_forward(i) - y_backward(i)) / (2.0e0 * h)")
+        lines.append("        ad_result = y_dv(idir,i)")
+        lines.append("        abs_error = abs(central_diff - ad_result)")
+        lines.append("        abs_reference = abs(ad_result)")
+        lines.append(f"        error_bound = {rtol_atol} + {rtol_atol} * abs_reference")
+        lines.append("        if (abs_error > error_bound) has_large_errors = .true.")
+        lines.append("        relative_error = abs_error / max(abs_reference, 1.0e-10)")
+        lines.append("        max_error = max(max_error, relative_error)")
+        lines.append("      end do")
+        lines.append("    end do")
+        lines.append("")
+        lines.append("    write(*,*) 'Maximum relative error:', max_error")
+        lines.append(f"    write(*,*) 'Tolerance thresholds: rtol={rtol_atol}, atol={rtol_atol}'")
+        lines.append("    passed = .not. has_large_errors")
+        lines.append("    if (has_large_errors) then")
+        lines.append("      write(*,*) 'FAIL: Derivatives are outside tolerance'")
+        lines.append("    else")
+        lines.append("      write(*,*) 'PASS: Derivatives are within tolerance (rtol + atol)'")
+        lines.append("    end if")
+        lines.append("")
+        lines.append("  end subroutine check_derivatives_numerically")
     lines.append("")
     lines.append(f"end program test_{prog_name}_vector_forward")
     return "\n".join(lines)
@@ -9292,13 +9534,14 @@ def _generate_multisize_outlined_test_vector_forward_tpmv_tpsv(func_name, src_fi
     return "\n".join(lines)
 
 
-def _generate_multisize_outlined_test_vector_forward_axpy(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir):
+def _generate_multisize_outlined_test_vector_forward_axpy(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir, special_const_scalars=False):
     """
     Multi-size outlined vector-forward harness for AXPY-like routines
     (SAXPY/DAXPY/CAXPY/ZAXPY). All size-dependent declarations are inside
     run_test_for_size/check (matches scalar style).
     """
     prog_name = src_stem
+    scs_da = _vf_special_const_mode(func_name, special_const_scalars) == "axpy"
     is_complex = func_name.upper().startswith('C') or func_name.upper().startswith('Z')
     elem_type = get_complex_type(func_name) if is_complex else precision_type
     is_single = func_name.upper().startswith('S') or func_name.upper().startswith('C')
@@ -9353,11 +9596,13 @@ def _generate_multisize_outlined_test_vector_forward_axpy(func_name, src_file, s
     lines.append("    integer :: nsize, incx_val, incy_val")
     lines.append(f"    {elem_type} :: alpha")
     lines.append(f"    {elem_type}, dimension(n) :: x, y")
-    lines.append(f"    {elem_type}, dimension(nbdirs) :: alpha_dv")
+    if not scs_da:
+        lines.append(f"    {elem_type}, dimension(nbdirs) :: alpha_dv")
     lines.append(f"    {elem_type}, dimension(nbdirs,n) :: x_dv, y_dv")
     lines.append(f"    {elem_type} :: alpha_orig")
     lines.append(f"    {elem_type}, dimension(n) :: x_orig, y_orig")
-    lines.append(f"    {elem_type}, dimension(nbdirs) :: alpha_dv_orig")
+    if not scs_da:
+        lines.append(f"    {elem_type}, dimension(nbdirs) :: alpha_dv_orig")
     lines.append(f"    {elem_type}, dimension(nbdirs,n) :: x_dv_orig, y_dv_orig")
     lines.append("    integer :: idir, i")
     lines.append("    real(4) :: temp_real, temp_imag")
@@ -9379,11 +9624,12 @@ def _generate_multisize_outlined_test_vector_forward_axpy(func_name, src_file, s
         lines.append("      y(i) = cmplx(temp_real*2.0 - 1.0, temp_imag*2.0 - 1.0, kind=kind(y))")
         lines.append("    end do")
         lines.append("")
-        lines.append("    do idir = 1, nbdirs")
-        lines.append("      call random_number(temp_real)")
-        lines.append("      call random_number(temp_imag)")
-        lines.append("      alpha_dv(idir) = cmplx(temp_real*2.0 - 1.0, temp_imag*2.0 - 1.0, kind=kind(alpha_dv))")
-        lines.append("    end do")
+        if not scs_da:
+            lines.append("    do idir = 1, nbdirs")
+            lines.append("      call random_number(temp_real)")
+            lines.append("      call random_number(temp_imag)")
+            lines.append("      alpha_dv(idir) = cmplx(temp_real*2.0 - 1.0, temp_imag*2.0 - 1.0, kind=kind(alpha_dv))")
+            lines.append("    end do")
         lines.append("    do idir = 1, nbdirs")
         lines.append("      do i = 1, n")
         lines.append("        call random_number(temp_real)")
@@ -9402,10 +9648,11 @@ def _generate_multisize_outlined_test_vector_forward_axpy(func_name, src_file, s
         lines.append("    call random_number(y)")
         lines.append("    y = y * 2.0d0 - 1.0d0")
         lines.append("")
-        lines.append("    do idir = 1, nbdirs")
-        lines.append("      call random_number(temp_real)")
-        lines.append("      alpha_dv(idir) = temp_real * 2.0d0 - 1.0d0")
-        lines.append("    end do")
+        if not scs_da:
+            lines.append("    do idir = 1, nbdirs")
+            lines.append("      call random_number(temp_real)")
+            lines.append("      alpha_dv(idir) = temp_real * 2.0d0 - 1.0d0")
+            lines.append("    end do")
         lines.append("    do idir = 1, nbdirs")
         lines.append("      call random_number(x_dv(idir,:))")
         lines.append("      x_dv(idir,:) = x_dv(idir,:) * 2.0d0 - 1.0d0")
@@ -9416,7 +9663,8 @@ def _generate_multisize_outlined_test_vector_forward_axpy(func_name, src_file, s
         lines.append("    end do")
     lines.append("")
     lines.append("    alpha_orig = alpha")
-    lines.append("    alpha_dv_orig = alpha_dv")
+    if not scs_da:
+        lines.append("    alpha_dv_orig = alpha_dv")
     lines.append("    x_orig = x")
     lines.append("    x_dv_orig = x_dv")
     lines.append("    y_orig = y")
@@ -9424,73 +9672,139 @@ def _generate_multisize_outlined_test_vector_forward_axpy(func_name, src_file, s
     lines.append("")
     lines.append(f"    write(*,*) 'Testing {func_name} (Vector Forward, n =', n, ')'")
     lines.append("")
-    lines.append(f"    call {func_name.lower()}_dv(nsize, alpha, alpha_dv, x, x_dv, incx_val, y, y_dv, incy_val, nbdirs)")
+    if scs_da:
+        lines.append(f"    call {func_name.lower()}_dv(nsize, alpha, x, x_dv, incx_val, y, y_dv, incy_val, nbdirs)")
+    else:
+        lines.append(f"    call {func_name.lower()}_dv(nsize, alpha, alpha_dv, x, x_dv, incx_val, y, y_dv, incy_val, nbdirs)")
     lines.append("")
     lines.append("    write(*,*) 'Function calls completed successfully'")
     lines.append("")
-    lines.append(f"    call check_derivatives_numerically(n, nbdirs, nsize, incx_val, incy_val, alpha_orig, alpha_dv_orig, x_orig, x_dv_orig, y_orig, y_dv_orig, y_dv, passed)")
+    if scs_da:
+        lines.append(f"    call check_derivatives_numerically(n, nbdirs, nsize, incx_val, incy_val, alpha_orig, x_orig, x_dv_orig, y_orig, y_dv_orig, y_dv, passed)")
+    else:
+        lines.append(f"    call check_derivatives_numerically(n, nbdirs, nsize, incx_val, incy_val, alpha_orig, alpha_dv_orig, x_orig, x_dv_orig, y_orig, y_dv_orig, y_dv, passed)")
     lines.append("")
     lines.append("  end subroutine run_test_for_size")
     lines.append("")
-    lines.append("  subroutine check_derivatives_numerically(n, nbdirs, nsize, incx_val, incy_val, alpha_orig, alpha_dv_orig, x_orig, x_dv_orig, y_orig, y_dv_orig, y_dv, passed)")
-    lines.append("    implicit none")
-    lines.append("    integer, intent(in) :: n, nbdirs")
-    lines.append("    integer, intent(in) :: nsize, incx_val, incy_val")
-    lines.append(f"    {elem_type}, intent(in) :: alpha_orig")
-    lines.append(f"    {elem_type}, intent(in) :: alpha_dv_orig(nbdirs)")
-    lines.append(f"    {elem_type}, intent(in) :: x_orig(n), x_dv_orig(nbdirs,n)")
-    lines.append(f"    {elem_type}, intent(in) :: y_orig(n), y_dv_orig(nbdirs,n)")
-    lines.append(f"    {elem_type}, intent(in) :: y_dv(nbdirs,n)")
-    lines.append("    logical, intent(out) :: passed")
-    lines.append("")
-    lines.append(f"    {precision_type}, parameter :: h = {h_val}")
-    lines.append(f"    {precision_type} :: relative_error, max_error, abs_error, abs_reference, error_bound")
-    lines.append(f"    {elem_type} :: central_diff, ad_result")
-    lines.append("    logical :: has_large_errors")
-    lines.append(f"    {elem_type}, dimension(n) :: y_forward, y_backward")
-    lines.append("    integer :: i, idir")
-    lines.append(f"    {elem_type} :: alpha")
-    lines.append(f"    {elem_type}, dimension(n) :: x, y")
-    lines.append("")
-    lines.append("    max_error = 0.0e0")
-    lines.append("    has_large_errors = .false.")
-    lines.append("")
-    lines.append("    write(*,*) 'Checking derivatives against numerical differentiation:'")
-    lines.append("    write(*,*) 'Step size h =', h")
-    lines.append("")
-    lines.append("    do idir = 1, nbdirs")
-    lines.append("      alpha = alpha_orig + h * alpha_dv_orig(idir)")
-    lines.append("      x = x_orig + h * x_dv_orig(idir,:)")
-    lines.append("      y = y_orig + h * y_dv_orig(idir,:)")
-    lines.append(f"      call {func_name.lower()}(nsize, alpha, x, incx_val, y, incy_val)")
-    lines.append("      y_forward = y")
-    lines.append("      alpha = alpha_orig - h * alpha_dv_orig(idir)")
-    lines.append("      x = x_orig - h * x_dv_orig(idir,:)")
-    lines.append("      y = y_orig - h * y_dv_orig(idir,:)")
-    lines.append(f"      call {func_name.lower()}(nsize, alpha, x, incx_val, y, incy_val)")
-    lines.append("      y_backward = y")
-    lines.append("      do i = 1, min(4, n)")
-    lines.append("        central_diff = (y_forward(i) - y_backward(i)) / (2.0e0 * h)")
-    lines.append("        ad_result = y_dv(idir,i)")
-    lines.append("        abs_error = abs(central_diff - ad_result)")
-    lines.append("        abs_reference = abs(ad_result)")
-    lines.append(f"        error_bound = {rtol_atol} + {rtol_atol} * abs_reference")
-    lines.append("        if (abs_error > error_bound) has_large_errors = .true.")
-    lines.append("        relative_error = abs_error / max(abs_reference, 1.0e-10)")
-    lines.append("        max_error = max(max_error, relative_error)")
-    lines.append("      end do")
-    lines.append("    end do")
-    lines.append("")
-    lines.append("    write(*,*) 'Maximum relative error:', max_error")
-    lines.append(f"    write(*,*) 'Tolerance thresholds: rtol={rtol_atol}, atol={rtol_atol}'")
-    lines.append("    passed = .not. has_large_errors")
-    lines.append("    if (has_large_errors) then")
-    lines.append("      write(*,*) 'FAIL: Derivatives are outside tolerance'")
-    lines.append("    else")
-    lines.append("      write(*,*) 'PASS: Derivatives are within tolerance (rtol + atol)'")
-    lines.append("    end if")
-    lines.append("")
-    lines.append("  end subroutine check_derivatives_numerically")
+    if scs_da:
+        lines.append("  subroutine check_derivatives_numerically(n, nbdirs, nsize, incx_val, incy_val, alpha_orig, x_orig, x_dv_orig, y_orig, y_dv_orig, y_dv, passed)")
+        lines.append("    implicit none")
+        lines.append("    integer, intent(in) :: n, nbdirs")
+        lines.append("    integer, intent(in) :: nsize, incx_val, incy_val")
+        lines.append(f"    {elem_type}, intent(in) :: alpha_orig")
+        lines.append(f"    {elem_type}, intent(in) :: x_orig(n), x_dv_orig(nbdirs,n)")
+        lines.append(f"    {elem_type}, intent(in) :: y_orig(n), y_dv_orig(nbdirs,n)")
+        lines.append(f"    {elem_type}, intent(in) :: y_dv(nbdirs,n)")
+        lines.append("    logical, intent(out) :: passed")
+        lines.append("")
+        lines.append(f"    {precision_type}, parameter :: h = {h_val}")
+        lines.append(f"    {precision_type} :: relative_error, max_error, abs_error, abs_reference, error_bound")
+        lines.append(f"    {elem_type} :: central_diff, ad_result")
+        lines.append("    logical :: has_large_errors")
+        lines.append(f"    {elem_type}, dimension(n) :: y_forward, y_backward")
+        lines.append("    integer :: i, idir")
+        lines.append(f"    {elem_type} :: alpha")
+        lines.append(f"    {elem_type}, dimension(n) :: x, y")
+        lines.append("")
+        lines.append("    max_error = 0.0e0")
+        lines.append("    has_large_errors = .false.")
+        lines.append("")
+        lines.append("    write(*,*) 'Checking derivatives against numerical differentiation:'")
+        lines.append("    write(*,*) 'Step size h =', h")
+        lines.append("")
+        lines.append("    do idir = 1, nbdirs")
+        lines.append("      alpha = alpha_orig")
+        lines.append("      x = x_orig + h * x_dv_orig(idir,:)")
+        lines.append("      y = y_orig + h * y_dv_orig(idir,:)")
+        lines.append(f"      call {func_name.lower()}(nsize, alpha, x, incx_val, y, incy_val)")
+        lines.append("      y_forward = y")
+        lines.append("      alpha = alpha_orig")
+        lines.append("      x = x_orig - h * x_dv_orig(idir,:)")
+        lines.append("      y = y_orig - h * y_dv_orig(idir,:)")
+        lines.append(f"      call {func_name.lower()}(nsize, alpha, x, incx_val, y, incy_val)")
+        lines.append("      y_backward = y")
+        lines.append("      do i = 1, min(4, n)")
+        lines.append("        central_diff = (y_forward(i) - y_backward(i)) / (2.0e0 * h)")
+        lines.append("        ad_result = y_dv(idir,i)")
+        lines.append("        abs_error = abs(central_diff - ad_result)")
+        lines.append("        abs_reference = abs(ad_result)")
+        lines.append(f"        error_bound = {rtol_atol} + {rtol_atol} * abs_reference")
+        lines.append("        if (abs_error > error_bound) has_large_errors = .true.")
+        lines.append("        relative_error = abs_error / max(abs_reference, 1.0e-10)")
+        lines.append("        max_error = max(max_error, relative_error)")
+        lines.append("      end do")
+        lines.append("    end do")
+        lines.append("")
+        lines.append("    write(*,*) 'Maximum relative error:', max_error")
+        lines.append(f"    write(*,*) 'Tolerance thresholds: rtol={rtol_atol}, atol={rtol_atol}'")
+        lines.append("    passed = .not. has_large_errors")
+        lines.append("    if (has_large_errors) then")
+        lines.append("      write(*,*) 'FAIL: Derivatives are outside tolerance'")
+        lines.append("    else")
+        lines.append("      write(*,*) 'PASS: Derivatives are within tolerance (rtol + atol)'")
+        lines.append("    end if")
+        lines.append("")
+        lines.append("  end subroutine check_derivatives_numerically")
+    else:
+        lines.append("  subroutine check_derivatives_numerically(n, nbdirs, nsize, incx_val, incy_val, alpha_orig, alpha_dv_orig, x_orig, x_dv_orig, y_orig, y_dv_orig, y_dv, passed)")
+        lines.append("    implicit none")
+        lines.append("    integer, intent(in) :: n, nbdirs")
+        lines.append("    integer, intent(in) :: nsize, incx_val, incy_val")
+        lines.append(f"    {elem_type}, intent(in) :: alpha_orig")
+        lines.append(f"    {elem_type}, intent(in) :: alpha_dv_orig(nbdirs)")
+        lines.append(f"    {elem_type}, intent(in) :: x_orig(n), x_dv_orig(nbdirs,n)")
+        lines.append(f"    {elem_type}, intent(in) :: y_orig(n), y_dv_orig(nbdirs,n)")
+        lines.append(f"    {elem_type}, intent(in) :: y_dv(nbdirs,n)")
+        lines.append("    logical, intent(out) :: passed")
+        lines.append("")
+        lines.append(f"    {precision_type}, parameter :: h = {h_val}")
+        lines.append(f"    {precision_type} :: relative_error, max_error, abs_error, abs_reference, error_bound")
+        lines.append(f"    {elem_type} :: central_diff, ad_result")
+        lines.append("    logical :: has_large_errors")
+        lines.append(f"    {elem_type}, dimension(n) :: y_forward, y_backward")
+        lines.append("    integer :: i, idir")
+        lines.append(f"    {elem_type} :: alpha")
+        lines.append(f"    {elem_type}, dimension(n) :: x, y")
+        lines.append("")
+        lines.append("    max_error = 0.0e0")
+        lines.append("    has_large_errors = .false.")
+        lines.append("")
+        lines.append("    write(*,*) 'Checking derivatives against numerical differentiation:'")
+        lines.append("    write(*,*) 'Step size h =', h")
+        lines.append("")
+        lines.append("    do idir = 1, nbdirs")
+        lines.append("      alpha = alpha_orig + h * alpha_dv_orig(idir)")
+        lines.append("      x = x_orig + h * x_dv_orig(idir,:)")
+        lines.append("      y = y_orig + h * y_dv_orig(idir,:)")
+        lines.append(f"      call {func_name.lower()}(nsize, alpha, x, incx_val, y, incy_val)")
+        lines.append("      y_forward = y")
+        lines.append("      alpha = alpha_orig - h * alpha_dv_orig(idir)")
+        lines.append("      x = x_orig - h * x_dv_orig(idir,:)")
+        lines.append("      y = y_orig - h * y_dv_orig(idir,:)")
+        lines.append(f"      call {func_name.lower()}(nsize, alpha, x, incx_val, y, incy_val)")
+        lines.append("      y_backward = y")
+        lines.append("      do i = 1, min(4, n)")
+        lines.append("        central_diff = (y_forward(i) - y_backward(i)) / (2.0e0 * h)")
+        lines.append("        ad_result = y_dv(idir,i)")
+        lines.append("        abs_error = abs(central_diff - ad_result)")
+        lines.append("        abs_reference = abs(ad_result)")
+        lines.append(f"        error_bound = {rtol_atol} + {rtol_atol} * abs_reference")
+        lines.append("        if (abs_error > error_bound) has_large_errors = .true.")
+        lines.append("        relative_error = abs_error / max(abs_reference, 1.0e-10)")
+        lines.append("        max_error = max(max_error, relative_error)")
+        lines.append("      end do")
+        lines.append("    end do")
+        lines.append("")
+        lines.append("    write(*,*) 'Maximum relative error:', max_error")
+        lines.append(f"    write(*,*) 'Tolerance thresholds: rtol={rtol_atol}, atol={rtol_atol}'")
+        lines.append("    passed = .not. has_large_errors")
+        lines.append("    if (has_large_errors) then")
+        lines.append("      write(*,*) 'FAIL: Derivatives are outside tolerance'")
+        lines.append("    else")
+        lines.append("      write(*,*) 'PASS: Derivatives are within tolerance (rtol + atol)'")
+        lines.append("    end if")
+        lines.append("")
+        lines.append("  end subroutine check_derivatives_numerically")
     lines.append("")
     lines.append(f"end program test_{prog_name}_vector_forward")
     return "\n".join(lines)
@@ -17732,7 +18046,7 @@ def generate_test_main_reverse(func_name, src_file, inputs, outputs, inout_vars,
 
     return program
 
-def generate_test_main_vector_forward(func_name, src_file, inputs, outputs, inout_vars, func_type="SUBROUTINE", compiler="gfortran", c_compiler="gcc", param_types=None, nbdirsmax=4, forward_src_dir=None, no_nbdirsmax=False, multi_size=False):
+def generate_test_main_vector_forward(func_name, src_file, inputs, outputs, inout_vars, func_type="SUBROUTINE", compiler="gfortran", c_compiler="gcc", param_types=None, nbdirsmax=4, forward_src_dir=None, no_nbdirsmax=False, multi_size=False, special_const_scalars=False):
     """
     Generate a test main program for vector forward mode differentiated function.
     In vector mode, derivative variables are type-promoted:
@@ -17981,7 +18295,7 @@ def generate_test_main_vector_forward(func_name, src_file, inputs, outputs, inou
         'A' not in params_upper and 'B' not in params_upper and 'C' not in params_upper
     )
     if multi_size and is_gemm_like_vf and not is_any_band_matrix_function(func_name):
-        return _generate_multisize_outlined_test_vector_forward(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir)
+        return _generate_multisize_outlined_test_vector_forward(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir, special_const_scalars)
     if multi_size and is_symv_hemv_like_vf and not is_any_band_matrix_function(func_name):
         return _generate_multisize_outlined_test_vector_forward_symv_hemv(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir)
     if multi_size and is_trmv_trsv_like_vf and not is_any_band_matrix_function(func_name):
@@ -17995,7 +18309,7 @@ def generate_test_main_vector_forward(func_name, src_file, inputs, outputs, inou
     if multi_size and is_spmv_like(all_params) and not is_any_band_matrix_function(func_name):
         return _generate_multisize_outlined_test_vector_forward_spmv(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir)
     if multi_size and is_gemv_like_vf and not is_any_band_matrix_function(func_name):
-        return _generate_multisize_outlined_test_vector_forward_gemv(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir)
+        return _generate_multisize_outlined_test_vector_forward_gemv(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir, special_const_scalars)
     if multi_size and is_ger_like_vf and not is_any_band_matrix_function(func_name):
         return _generate_multisize_outlined_test_vector_forward_ger(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir)
     if multi_size and is_dot_like_vf and not is_any_band_matrix_function(func_name):
@@ -18005,7 +18319,7 @@ def generate_test_main_vector_forward(func_name, src_file, inputs, outputs, inou
     if multi_size and is_scal_like_vf and not is_any_band_matrix_function(func_name):
         return _generate_multisize_outlined_test_vector_forward_scal(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir)
     if multi_size and is_axpy_like_vf and not is_any_band_matrix_function(func_name):
-        return _generate_multisize_outlined_test_vector_forward_axpy(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir)
+        return _generate_multisize_outlined_test_vector_forward_axpy(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir, special_const_scalars)
     if multi_size and is_any_band_matrix_function(func_name):
         return _generate_multisize_outlined_test_vector_forward_band(func_name, src_file, src_stem, precision_type, precision_name, forward_src_dir)
     if multi_size and (is_blas3_symm_hemm_like(all_params) or is_blas3_trmm_trsm_like(all_params) or
@@ -22679,6 +22993,15 @@ def main():
     ap.add_argument("--no-nbdirsmax", action="store_true", help="Remove nbdirsmax: use nbdirs (subroutine arg) as dimension, comment out DIFFSIZES.inc for dv/b")
     ap.add_argument("--multi-size", "--multisize", dest="multi_size", action="store_true", help="Generate forward scalar tests that loop over n=1,2,3,4 (outline into run_test_for_size subroutine)")
     ap.add_argument("--flat", action="store_true", help="Use flat directory structure (all files in function directory, single DIFFSIZES.inc)")
+    ap.add_argument(
+        "--special-const-scalars",
+        action="store_true",
+        help=(
+            "SPECIAL: treat selected BLAS scalar parameters as constants (do not differentiate w.r.t. them). "
+            "Currently: DGEMV:ALPHA and DAXPY:DA. This changes Tapenade head specs, generated AD routine "
+            "signatures, and the generated tests."
+        ),
+    )
     ap.add_argument("--extra", nargs=argparse.REMAINDER, help="Extra args passed to Tapenade after -d/-r", default=[])
     ap.add_argument("--diagnose", metavar="ROUTINE", help="Generate a diagnostic test for derivative failures (e.g. strsv). Writes a Fortran program that tries multiple h and x-only/A-only directions.")
     # Strip whitespace from args so "  --multi-size  " (e.g. from copy-paste) is recognized
@@ -22797,16 +23120,31 @@ def main():
         # Debug output for specific functions
         if func_name and func_name.upper() in ['CGEMM', 'DCABS1', 'ZAXPY']:
             print(f"{func_name} Debug: inputs={inputs}, outputs={outputs}, inout_vars={inout_vars}", file=sys.stderr)
+
+        # Special-mode input filtering: treat selected scalars as constants (not differentiated)
+        # This affects:
+        # - Tapenade head specs (independent variables)
+        # - Generated tests (do not pass alpha_d / da_d etc.)
+        # - Generated Python interfaces (differentiated signatures)
+        inputs_for_ad = list(inputs)
+        if getattr(args, "special_const_scalars", False):
+            fu = func_name.upper()
+            if fu == "DGEMV":
+                inputs_for_ad = [v for v in inputs_for_ad if v.upper() not in ("ALPHA", "BETA")]
+            elif fu == "DGEMM":
+                inputs_for_ad = [v for v in inputs_for_ad if v.upper() not in ("ALPHA", "BETA")]
+            elif fu == "DAXPY":
+                inputs_for_ad = [v for v in inputs_for_ad if v.upper() != "DA"]
         
         # Generate Python interfaces for all functions (regardless of real-valued inputs/outputs)
-        generate_python_interface(func_name, inputs, outputs, inout_vars, func_type, out_dir, all_params, args.flat)
+        generate_python_interface(func_name, inputs_for_ad, outputs, inout_vars, func_type, out_dir, all_params, args.flat)
         
-        if not inputs and not outputs and not inout_vars:
+        if not inputs_for_ad and not outputs and not inout_vars:
             print(f"Skipping {src}: No real-valued inputs or outputs found", file=sys.stderr)
             print(f"Debug: func_name={func_name}, inputs={inputs}, outputs={outputs}, inout_vars={inout_vars}", file=sys.stderr)
             return (src, 999)
         else:
-            print(f"Processing {src}: inputs={inputs}, outputs={outputs}, inout_vars={inout_vars}", file=sys.stderr)
+            print(f"Processing {src}: inputs={inputs_for_ad}, outputs={outputs}, inout_vars={inout_vars}", file=sys.stderr)
         
         # Create output directory structure
         flat_mode = args.flat
@@ -22885,7 +23223,7 @@ def main():
             if func_name.upper() not in [v.upper() for v in tapenade_outputs]:
                 tapenade_outputs.append(func_name)
         
-        tapenade_inputs = list(set(inputs + inout_vars))  # Include INOUT in inputs for forward mode
+        tapenade_inputs = list(set(inputs_for_ad + inout_vars))  # Include INOUT in inputs for forward mode
         
         if tapenade_outputs and tapenade_inputs:
             head_spec = f'{func_name}({",".join(tapenade_outputs)})/({",".join(tapenade_inputs)})'
@@ -22963,7 +23301,7 @@ def main():
                 if func_name.upper() not in [v.upper() for v in tapenade_outputs_rev]:
                     tapenade_outputs_rev.append(func_name)
             
-            tapenade_inputs_rev = [inp for inp in inputs if inp not in inout_vars]
+            tapenade_inputs_rev = [inp for inp in inputs_for_ad if inp not in inout_vars]
             if tapenade_outputs_rev and tapenade_inputs_rev:
                 head_spec_rev = f'{func_name}({",".join(tapenade_outputs_rev)})/({",".join(tapenade_inputs_rev)})'
             elif tapenade_outputs_rev:
@@ -23302,7 +23640,7 @@ def main():
             if run_d:
                 try:
                     forward_src = (src_dir_flat if flat_mode else mode_dirs.get('d'))
-                    main_program = generate_test_main(func_name, src, inputs, outputs, inout_vars, func_type, args.compiler, args.c_compiler, param_types, forward_src_dir=forward_src, multi_size=getattr(args, 'multi_size', False), test_base=test_base)
+                    main_program = generate_test_main(func_name, src, inputs_for_ad, outputs, inout_vars, func_type, args.compiler, args.c_compiler, param_types, forward_src_dir=forward_src, multi_size=getattr(args, 'multi_size', False), test_base=test_base)
                     main_path = (test_out_dir if test_out_dir else mode_dirs['d']) / f"test_{test_base}.f90"
                     with open(main_path, "w") as mf:
                         mf.write(main_program)
@@ -23314,7 +23652,7 @@ def main():
                 reverse_src = mode_dirs.get('src', mode_dirs.get('b', func_out_dir)) if flat_mode else mode_dirs.get('b')
                 if reverse_src is not None:
                     try:
-                        main_program = generate_test_main_reverse(func_name, src, inputs, outputs, inout_vars, func_type, args.compiler, args.c_compiler, param_types, reverse_src_dir=reverse_src, multi_size=getattr(args, 'multi_size', False))
+                        main_program = generate_test_main_reverse(func_name, src, inputs_for_ad, outputs, inout_vars, func_type, args.compiler, args.c_compiler, param_types, reverse_src_dir=reverse_src, multi_size=getattr(args, 'multi_size', False))
                         main_path = (test_out_dir if test_out_dir else reverse_src) / f"test_{test_base}_reverse.f90"
                         with open(main_path, "w") as mf:
                             mf.write(main_program)
@@ -23327,7 +23665,7 @@ def main():
                 if dv_dir is not None:
                     try:
                         forward_src_dv = (src_dir_flat if flat_mode else mode_dirs.get('dv'))
-                        vector_program = generate_test_main_vector_forward(func_name, src, inputs, outputs, inout_vars, func_type, args.compiler, args.c_compiler, param_types, args.nbdirsmax, forward_src_dir=forward_src_dv, no_nbdirsmax=getattr(args, 'no_nbdirsmax', False), multi_size=getattr(args, 'multi_size', False))
+                        vector_program = generate_test_main_vector_forward(func_name, src, inputs_for_ad, outputs, inout_vars, func_type, args.compiler, args.c_compiler, param_types, args.nbdirsmax, forward_src_dir=forward_src_dv, no_nbdirsmax=getattr(args, 'no_nbdirsmax', False), multi_size=getattr(args, 'multi_size', False), special_const_scalars=getattr(args, 'special_const_scalars', False))
                         vector_path = (test_out_dir if test_out_dir else dv_dir) / f"test_{test_base}_vector_forward.f90"
                         with open(vector_path, "w") as vf:
                             vf.write(vector_program)
@@ -23339,7 +23677,7 @@ def main():
                 bv_src = mode_dirs.get('src', mode_dirs.get('bv', func_out_dir)) if flat_mode else mode_dirs.get('bv')
                 if bv_src is not None:
                     try:
-                        vector_reverse_program = generate_test_main_vector_reverse(func_name, src, inputs, outputs, inout_vars, func_type, args.compiler, args.c_compiler, param_types, args.nbdirsmax, reverse_src_dir=bv_src, no_nbdirsmax=getattr(args, 'no_nbdirsmax', False), multi_size=getattr(args, 'multi_size', False))
+                        vector_reverse_program = generate_test_main_vector_reverse(func_name, src, inputs_for_ad, outputs, inout_vars, func_type, args.compiler, args.c_compiler, param_types, args.nbdirsmax, reverse_src_dir=bv_src, no_nbdirsmax=getattr(args, 'no_nbdirsmax', False), multi_size=getattr(args, 'multi_size', False))
                         vector_reverse_path = (test_out_dir if test_out_dir else bv_src) / f"test_{test_base}_vector_reverse.f90"
                         with open(vector_reverse_path, "w") as vrf:
                             vrf.write(vector_reverse_program)
@@ -23467,6 +23805,8 @@ def main():
         print("               # (includes scalar and vector modes)")
     print("  make test      # Run all tests")
     print("  ./run_tests.sh # Run tests with detailed reporting")
+    if args.flat:
+        print("  make libdiffblas  # Single libdiffblas.a/.so (Meson-style merge; needs per-mode libs)")
     if run_dv or run_bv:
         print("\nVector mode specific:")
         print(f"  cd {out_root}/<function>/")
@@ -23486,6 +23826,7 @@ def generate_top_level_makefile(out_dir, flat_mode=False, compiler="gfortran", c
 # Compilers and flags
 FC = gfortran
 CC = gcc
+AR ?= ar
 
 # Ensure .mod files are written to (and read from) build/
 # Defaults: gfortran -> -J, ifort/ifx -> -module. You can still override MODFLAG on the make command line.
@@ -23591,6 +23932,11 @@ SHARED_B := $(BUILD_DIR)/libdiffblas_b.so
 SHARED_DV := $(BUILD_DIR)/libdiffblas_dv.so
 SHARED_BV := $(BUILD_DIR)/libdiffblas_bv.so
 
+# Meson-style single library: all modes in one archive (merge of the four libdiffblas_*.a above).
+# Link with: .../libdiffblas.a $(BLAS_LIB) (same idea as meson library('diffblas', ...) + libblas).
+LIBDIFFBLAS := $(BUILD_DIR)/libdiffblas.a
+LIBDIFFBLAS_SO := $(BUILD_DIR)/libdiffblas.so
+
 # Default target - build all modes
 all: forward reverse vector-forward vector-reverse
 
@@ -23622,6 +23968,13 @@ libs-vector-forward: $(LIB_DV) $(SHARED_DV)
 
 libs-vector-reverse: $(LIB_BV) $(SHARED_BV)
 	@echo "Vector reverse mode library complete: libdiffblas_bv"
+
+# Combined static + shared libs (requires per-mode archives from forward/reverse/vector-*)
+.PHONY: libdiffblas libs-unified
+libdiffblas: $(LIBDIFFBLAS) $(LIBDIFFBLAS_SO)
+	@echo "Combined Meson-style libraries: $(LIBDIFFBLAS) $(LIBDIFFBLAS_SO)"
+
+libs-unified: libdiffblas
 
 # =============================================================================
 # Pattern rules for Fortran compilation (src/ -> build/)
@@ -23831,7 +24184,21 @@ $(BUILD_DIR)/libdiffblas_bv.so: compile-bv $(DIFFSIZES_ACCESS_OBJ)
 # Note: Original BLAS functions come from $(BLAS_LIB) (librefblas in LAPACKDIR)
 # No need to build a separate liborigblas
 
- $<
+# Merged archive: unpacks each mode static library and repacks into one libdiffblas.a
+# (duplicate member names from shared support objects resolve to one .o file per basename.)
+$(BUILD_DIR)/libdiffblas.a: $(LIB_D) $(LIB_B) $(LIB_DV) $(LIB_BV)
+	@rm -rf $(BUILD_DIR)/.merge_libdiffblas && mkdir -p $(BUILD_DIR)/.merge_libdiffblas
+	@cd $(BUILD_DIR)/.merge_libdiffblas && \\
+	  for lib in libdiffblas_d.a libdiffblas_b.a libdiffblas_dv.a libdiffblas_bv.a; do \\
+	    if [ -f ../$$lib ]; then $(AR) x ../$$lib; fi; \\
+	  done && \\
+	  if ! ls *.o >/dev/null 2>&1; then echo "ERROR: libdiffblas merge: no objects extracted (build per-mode libs first)"; exit 1; fi && \\
+	  $(AR) rcs ../libdiffblas.a *.o
+	@rm -rf $(BUILD_DIR)/.merge_libdiffblas
+	@echo "Created $(BUILD_DIR)/libdiffblas.a (combined d + b + dv + bv)"
+
+$(BUILD_DIR)/libdiffblas.so: $(BUILD_DIR)/libdiffblas.a
+	-$(FC) -shared -fPIC -o $@ -Wl,--whole-archive $(BUILD_DIR)/libdiffblas.a -Wl,--no-whole-archive
 
 # =============================================================================
 # Pattern rules for test executables (test/ -> build/)
@@ -23933,6 +24300,8 @@ status:
 	@echo -n "  libdiffblas_b:   "; [ -f $(BUILD_DIR)/libdiffblas_b.a ] && echo "built" || echo "not built"
 	@echo -n "  libdiffblas_dv:  "; [ -f $(BUILD_DIR)/libdiffblas_dv.a ] && echo "built" || echo "not built"
 	@echo -n "  libdiffblas_bv:  "; [ -f $(BUILD_DIR)/libdiffblas_bv.a ] && echo "built" || echo "not built"
+	@echo -n "  libdiffblas (Meson-style merge): "; [ -f $(BUILD_DIR)/libdiffblas.a ] && echo "built" || echo "not built"
+	@echo -n "  libdiffblas.so (merged): "; [ -f $(BUILD_DIR)/libdiffblas.so ] && echo "built" || echo "not built"
 	@echo "  Original BLAS:   from $(BLAS_LIB)"
 	@echo -n "  Test executables:  "; ls -1 $(BUILD_DIR)/test_* 2>/dev/null | grep -v '\\.o$$' | wc -l
 
@@ -23960,6 +24329,7 @@ help:
 	@echo "  libs-reverse     - Build reverse mode libraries only"
 	@echo "  libs-vector-forward - Build vector forward libraries only"
 	@echo "  libs-vector-reverse - Build vector reverse libraries only"
+	@echo "  libdiffblas / libs-unified - Merge libdiffblas_{d,b,dv,bv}.a into build/libdiffblas.a (+ .so)"
 	@echo ""
 	@echo "Utility targets:"
 	@echo "  clean            - Remove build/ directory"
@@ -23970,7 +24340,7 @@ help:
 	@echo ""
 	@echo "Detected $(words $(FUNCS)) functions"
 
-.PHONY: all forward reverse vector-forward vector-reverse clean rebuild test status help
+.PHONY: all forward reverse vector-forward vector-reverse clean rebuild test status help libdiffblas libs-unified
 .PHONY: libs libs-forward libs-reverse libs-vector-forward libs-vector-reverse
 '''
     else:

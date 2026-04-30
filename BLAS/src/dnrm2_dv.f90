@@ -149,6 +149,14 @@ SUBROUTINE DNRM2_DV(n, x, xd, incx, dnrm2, dnrm2d, nbdirs)
   INTEGER :: nd
   REAL(wp) :: temp
   INTEGER :: nbdirs
+  LOGICAL, SAVE :: trace_configured = .FALSE.
+  LOGICAL, SAVE :: trace_enabled = .FALSE.
+  CHARACTER(len=64) :: env
+  INTEGER :: ios, lg
+  INTEGER :: ix_max_ax, ix_max_axd, ix_max_contrib
+  REAL(wp) :: max_ax, max_axd, max_contrib
+  REAL(wp) :: contrib1
+  REAL(wp) :: axd1
 !
 !  Quick return if possible
 !
@@ -173,6 +181,23 @@ SUBROUTINE DNRM2_DV(n, x, xd, incx, dnrm2, dnrm2d, nbdirs)
     asml = zero
     amed = zero
     abig = zero
+    IF (.NOT. trace_configured) THEN
+      trace_configured = .TRUE.
+      CALL GET_ENVIRONMENT_VARIABLE('HFBTHO_DNRM2DV_TRACE', env, LENGTH=lg, &
+&        STATUS=ios)
+      IF (ios == 0 .AND. lg > 0) THEN
+        trace_enabled = (env(1:1) == '1' .OR. env(1:1) == 'y' .OR. env(1:1) &
+&          == 'Y' .OR. env(1:1) == 't' .OR. env(1:1) == 'T')
+      END IF
+    END IF
+    IF (trace_enabled) THEN
+      ix_max_ax = 1
+      ix_max_axd = 1
+      ix_max_contrib = 1
+      max_ax = -one
+      max_axd = -one
+      max_contrib = -one
+    END IF
     ix = 1
     IF (incx .LT. 0) THEN
       ix = 1 - (n-1)*incx
@@ -195,6 +220,23 @@ SUBROUTINE DNRM2_DV(n, x, xd, incx, dnrm2, dnrm2d, nbdirs)
           axd(nd) = -xd(nd, ix)
         END DO
         ax = -x(ix)
+      END IF
+      IF (trace_enabled) THEN
+        axd1 = 0.0_wp
+        IF (nbdirs >= 1) axd1 = axd(1)
+        IF (ABS(ax) > max_ax) THEN
+          max_ax = ABS(ax)
+          ix_max_ax = ix
+        END IF
+        IF (ABS(axd1) > max_axd) THEN
+          max_axd = ABS(axd1)
+          ix_max_axd = ix
+        END IF
+        contrib1 = ABS(2.0_wp*ax*axd1)
+        IF (contrib1 > max_contrib) THEN
+          max_contrib = contrib1
+          ix_max_contrib = ix
+        END IF
       END IF
       IF (ax .GT. tbig) THEN
         DO nd=1,nbdirs
@@ -311,6 +353,22 @@ SUBROUTINE DNRM2_DV(n, x, xd, incx, dnrm2, dnrm2d, nbdirs)
     END DO
     result1 = temp
     dnrm2 = scl*result1
+    IF (trace_enabled .AND. nbdirs >= 1) THEN
+      IF (.NOT. (dnrm2d(1) .EQ. dnrm2d(1))) THEN
+        WRITE (6, '(A,A,I0,A,ES24.16,A,ES24.16)') '[DNRM2DV_TRACE] NaN dnrm2d1', &
+&          ' n=', n, ' dnrm2=', dnrm2, ' dnrm2d1=', dnrm2d(1)
+      ELSE IF (ABS(dnrm2d(1)) .GT. 1.0e250_wp) THEN
+        WRITE (6, '(A,A,I0,A,ES24.16,A,ES24.16)') '[DNRM2DV_TRACE] HUGE dnrm2d1', &
+&          ' n=', n, ' dnrm2=', dnrm2, ' dnrm2d1=', dnrm2d(1)
+      END IF
+      WRITE (6, '(A,ES24.16,A,I0,A,ES24.16)') '[DNRM2DV_TRACE] max|ax|=', &
+&        max_ax, ' ix=', ix_max_ax, ' ax=', x(ix_max_ax)
+      WRITE (6, '(A,ES24.16,A,I0,A,ES24.16)') '[DNRM2DV_TRACE] max|axd1|=', &
+&        max_axd, ' ix=', ix_max_axd, ' axd1=', xd(1, ix_max_axd)
+      WRITE (6, '(A,ES24.16,A,I0,A,ES24.16,A,ES24.16)') &
+&        '[DNRM2DV_TRACE] max|2*ax*axd1|=', max_contrib, ' ix=', ix_max_contrib, &
+&        ' ax=', x(ix_max_contrib), ' axd1=', xd(1, ix_max_contrib)
+    END IF
     RETURN
   END IF
 END SUBROUTINE DNRM2_DV

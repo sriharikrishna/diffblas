@@ -3,8 +3,8 @@ C  Tapenade 3.16 (develop) -  6 Jan 2026 19:07
 C
 C  Differentiation of daxpy in forward (tangent) mode (with options multiDirectional):
 C   variations   of useful results: dy
-C   with respect to varying inputs: dx dy da
-C   RW status of diff variables: dx:in dy:in-out da:in
+C   with respect to varying inputs: dx dy
+C   RW status of diff variables: dx:in dy:in-out
 C> \brief \b DAXPY
 C
 C  =========== DOCUMENTATION ===========
@@ -92,8 +92,7 @@ C>     modified 12/3/93, array(1) declarations changed to array(*)
 C> \endverbatim
 C>
 C  =====================================================================
-      SUBROUTINE DAXPY_DV(n, da, dad, dx, dxd, incx, dy, dyd, incy, 
-     +                    nbdirs)
+      SUBROUTINE DAXPY_DV(n, da, dx, dxd, incx, dy, dyd, incy, nbdirs)
       IMPLICIT NONE
 C      INCLUDE 'DIFFSIZES.inc'
 C  Hint: nbdirs should be the maximum number of differentiation directions
@@ -104,7 +103,6 @@ C  -- Univ. of California Berkeley, Univ. of Colorado Denver and NAG Ltd..--
 C
 C     .. Scalar Arguments ..
       DOUBLE PRECISION da
-      DOUBLE PRECISION dad(nbdirs)
       INTEGER incx, incy, n
 C     ..
 C     .. Array Arguments ..
@@ -138,7 +136,7 @@ C
           IF (m .NE. 0) THEN
             DO i=1,m
               DO nd=1,nbdirs
-                dyd(nd, i) = dyd(nd, i) + dx(i)*dad(nd) + da*dxd(nd, i)
+                dyd(nd, i) = dyd(nd, i) + da*dxd(nd, i)
               ENDDO
               dy(i) = dy(i) + da*dx(i)
             ENDDO
@@ -149,13 +147,10 @@ C
             mp1 = m + 1
             DO i=mp1,n,4
               DO nd=1,nbdirs
-                dyd(nd, i) = dyd(nd, i) + dx(i)*dad(nd) + da*dxd(nd, i)
-                dyd(nd, i+1) = dyd(nd, i+1) + dx(i+1)*dad(nd) + da*dxd(
-     +            nd, i+1)
-                dyd(nd, i+2) = dyd(nd, i+2) + dx(i+2)*dad(nd) + da*dxd(
-     +            nd, i+2)
-                dyd(nd, i+3) = dyd(nd, i+3) + dx(i+3)*dad(nd) + da*dxd(
-     +            nd, i+3)
+                dyd(nd, i) = dyd(nd, i) + da*dxd(nd, i)
+                dyd(nd, i+1) = dyd(nd, i+1) + da*dxd(nd, i+1)
+                dyd(nd, i+2) = dyd(nd, i+2) + da*dxd(nd, i+2)
+                dyd(nd, i+3) = dyd(nd, i+3) + da*dxd(nd, i+3)
               ENDDO
               dy(i) = dy(i) + da*dx(i)
               dy(i+1) = dy(i+1) + da*dx(i+1)
@@ -174,8 +169,7 @@ C
           IF (incy .LT. 0) iy = (-n+1)*incy + 1
           DO i=1,n
             DO nd=1,nbdirs
-              dyd(nd, iy) = dyd(nd, iy) + dx(ix)*dad(nd) + da*dxd(nd, ix
-     +          )
+              dyd(nd, iy) = dyd(nd, iy) + da*dxd(nd, ix)
             ENDDO
             dy(iy) = dy(iy) + da*dx(ix)
             ix = ix + incx

@@ -3,9 +3,8 @@ C  Tapenade 3.16 (develop) -  6 Jan 2026 19:07
 C
 C  Differentiation of dgemv in forward (tangent) mode:
 C   variations   of useful results: y
-C   with respect to varying inputs: alpha x y beta a
-C   RW status of diff variables: alpha:in x:in y:in-out beta:in
-C                a:in
+C   with respect to varying inputs: x y a
+C   RW status of diff variables: x:in y:in-out a:in
 C> \brief \b DGEMV
 C
 C  =========== DOCUMENTATION ===========
@@ -162,8 +161,8 @@ C>     Richard Hanson, Sandia National Labs.
 C> \endverbatim
 C>
 C  =====================================================================
-      SUBROUTINE DGEMV_D(trans, m, n, alpha, alphad, a, ad, lda, x, xd, 
-     +                   incx, beta, betad, y, yd, incy)
+      SUBROUTINE DGEMV_D(trans, m, n, alpha, a, ad, lda, x, xd, incx, 
+     +                   beta, y, yd, incy)
       IMPLICIT NONE
 C
 C  -- Reference BLAS level2 routine --
@@ -172,7 +171,6 @@ C  -- Univ. of California Berkeley, Univ. of Colorado Denver and NAG Ltd..--
 C
 C     .. Scalar Arguments ..
       DOUBLE PRECISION alpha, beta
-      DOUBLE PRECISION alphad, betad
       INTEGER incx, incy, lda, m, n
       CHARACTER trans
 C     ..
@@ -274,7 +272,7 @@ C
               ENDDO
             ELSE
               DO i=1,leny
-                yd(i) = y(i)*betad + beta*yd(i)
+                yd(i) = beta*yd(i)
                 y(i) = beta*y(i)
               ENDDO
             END IF
@@ -288,7 +286,7 @@ C
               ENDDO
             ELSE
               DO i=1,leny
-                yd(iy) = y(iy)*betad + beta*yd(iy)
+                yd(iy) = beta*yd(iy)
                 y(iy) = beta*y(iy)
                 iy = iy + incy
               ENDDO
@@ -305,7 +303,7 @@ C
             jx = kx
             IF (incy .EQ. 1) THEN
               DO j=1,n
-                tempd = x(jx)*alphad + alpha*xd(jx)
+                tempd = alpha*xd(jx)
                 temp = alpha*x(jx)
                 DO i=1,m
                   yd(i) = yd(i) + a(i, j)*tempd + temp*ad(i, j)
@@ -315,7 +313,7 @@ C
               ENDDO
             ELSE
               DO j=1,n
-                tempd = x(jx)*alphad + alpha*xd(jx)
+                tempd = alpha*xd(jx)
                 temp = alpha*x(jx)
                 iy = ky
                 DO i=1,m
@@ -339,7 +337,7 @@ C
                   tempd = tempd + x(i)*ad(i, j) + a(i, j)*xd(i)
                   temp = temp + a(i, j)*x(i)
                 ENDDO
-                yd(jy) = yd(jy) + temp*alphad + alpha*tempd
+                yd(jy) = yd(jy) + alpha*tempd
                 y(jy) = y(jy) + alpha*temp
                 jy = jy + incy
               ENDDO
@@ -353,7 +351,7 @@ C
                   temp = temp + a(i, j)*x(ix)
                   ix = ix + incx
                 ENDDO
-                yd(jy) = yd(jy) + temp*alphad + alpha*tempd
+                yd(jy) = yd(jy) + alpha*tempd
                 y(jy) = y(jy) + alpha*temp
                 jy = jy + incy
               ENDDO
